@@ -5,6 +5,9 @@
   const F = window.Follow;
   const TEST = new URLSearchParams(location.search).has("test");
   const VERSION = "1.0.0";
+  const BANNED_MIC = /cam\s*link/i;   // HDMI capture audio: quiet camera mic, never the voice track
+  const SHURE_MIC = /shure.*mv7/i;
+  const CAM_LAG = /cam\s*link/i, CAM_LINK_LAG_MS = 155;   // 125 ms from lip movement on the Oct 17-30 takes, plus about 30 ms the audio path itself gains
 
   // ---------------- settings (remembered in this browser) ----------------
   const DEF = {
@@ -403,7 +406,7 @@
   async function listDevices() {
     const devs = await navigator.mediaDevices.enumerateDevices();
     const cams = devs.filter(d => d.kind === "videoinput" && d.deviceId);
-    const mics = devs.filter(d => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default" && d.deviceId !== "communications");
+    const mics = devs.filter(d => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default" && d.deviceId !== "communications" && !BANNED_MIC.test(d.label));
     const fill = (sel, list, value, allowNone) => {
       sel.innerHTML = (allowNone ? `<option value="">— none —</option>` : "") +
         list.map((d, i) => `<option value="${d.deviceId}">${(d.label || "Device " + (i + 1)).replace(/</g, "&lt;")}</option>`).join("");
@@ -411,7 +414,9 @@
     };
     if (!cams.some(d => d.deviceId === S.camA)) S.camA = cams[0] ? cams[0].deviceId : "";
     if (!cams.some(d => d.deviceId === S.camB)) S.camB = cams.find(d => d.deviceId !== S.camA)?.deviceId || "";
-    if (!mics.some(d => d.deviceId === S.mic)) S.mic = mics[0] ? mics[0].deviceId : "";
+    const shure = mics.find(d => SHURE_MIC.test(d.label));
+    if (shure) S.mic = shure.deviceId;
+    else if (!mics.some(d => d.deviceId === S.mic)) S.mic = mics[0] ? mics[0].deviceId : "";
     fill($("camA"), cams, S.camA, false);
     fill($("camB"), cams, S.camB, true);
     fill($("mic"), mics, S.mic, false);
@@ -438,9 +443,11 @@
     if (S.camB && S.camB === S.camA) warn("camB", "Camera A and Camera B are the same device. Pick a different Camera B.");
     else if (camStreamB || !S.camB) warn("camB");
     if (camStreamA) warn("camA");
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: S.mic ? { exact: S.mic } : undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false, sampleRate: 48000 } });
-      warn("mic");
+    if (!S.mic) warn("mic", "No usable microphone found. Plug in the Shure MV7+ and click Refresh devices.");
+    else try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: S.mic }, echoCancellation: false, noiseSuppression: false, autoGainControl: false, sampleRate: 48000 } });
+      const label = micStream.getAudioTracks()[0]?.label || "";
+      warn("mic", SHURE_MIC.test(label) ? "" : `Recording with “${label || "unknown mic"}”, not the Shure MV7+. Plug in the Shure and click Refresh devices.`);
     } catch (err) { warn("mic", `Microphone failed to open (${err.name}).`); }
     attachPreview("A", camStreamA); attachPreview("B", camStreamB);
     startMeter();
@@ -588,12 +595,20 @@
       } else toast("No permission to write to the recordings folder. Files will download instead.");
     }
     const vMime = pickMime(VIDEO_MIMES), aMime = pickMime(AUDIO_MIMES);
-    const mic = micStream && micStream.getAudioTracks()[0];
+    let mic = micStream && micStream.getAudioTracks()[0];
+    let audioSync = null;
+    warn("sync");
+    if (mic) {
+      try {
+        audioSync = await window.AudioSync.start(mic, CAM_LAG.test($("camA").selectedOptions[0]?.textContent || "") ? CAM_LINK_LAG_MS : 0);
+        mic = audioSync.track;
+      } catch (err) { warn("sync", `Audio sync correction is off for this take (${err.message || err.name}). Clap at the start and end.`); }
+    }
     const plan = [
       { key: "camA", stream: camStreamA, label: $("camA").selectedOptions[0]?.textContent },
       { key: "camB", stream: camStreamB, label: $("camB").selectedOptions[0]?.textContent },
     ].filter(p => p.stream);
-    session = { folderName, dir, started: d, t0: performance.now(), markers: [], transcript: [], tracks: {}, stopped: [] };
+    session = { folderName, dir, started: d, t0: performance.now(), markers: [], transcript: [], tracks: {}, stopped: [], audioSync };
     const t0 = session.t0;
     const recs = [];
     const make = (key, stream, mime, opts, label) => {
@@ -647,6 +662,8 @@
     for (const t of tracks) { try { if (t.mr.state !== "inactive") t.mr.stop(); } catch { /* ignore */ } }
     await Promise.all(tracks.map(t => Promise.race([t.done, new Promise(r => setTimeout(r, 4000))])));
     for (const t of tracks) t.mr.stream.getAudioTracks().forEach(tr => tr.stop());   // mic copies made for this take
+    const audioSyncInfo = session.audioSync ? session.audioSync.info() : null;
+    if (session.audioSync) session.audioSync.stop();
     const files = {};
     for (const t of tracks) {
       try {
@@ -658,7 +675,8 @@
     const meta = {
       app: "Prompter Studio", version: VERSION, take: S.takeName || "", folder: session.folderName,
       started: session.started.toISOString(), durationSec: +duration.toFixed(2), files,
-      sync: "All files start within a few ms (see startOffsetMs). Every camera file carries the same mic audio, so audio-waveform sync lines them up exactly.",
+      sync: "All files start within a few ms (see startOffsetMs). Every file carries the same mic audio, delayed live to match Camera A (see audioSync). Audio-waveform sync lines the files up; a second camera with a different lag keeps that difference.",
+      audioSync: audioSyncInfo,
       prompter: { mode: S.mode, lang: S.lang, wpm: S.wpm },
     };
     try {
