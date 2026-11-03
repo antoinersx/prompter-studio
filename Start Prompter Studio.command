@@ -19,7 +19,7 @@ start_server() {
   for n in /opt/homebrew/bin/node /usr/local/bin/node "$HOME/.homebrew/bin/node" $(ls -d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1); do
     if [ -x "$n" ]; then NODE="$n"; break; fi
   done
-  if [ -n "$PY" ]; then "$PY" -m http.server "$1" --bind 127.0.0.1 >/dev/null 2>&1 &
+  if [ -n "$PY" ]; then "$PY" serve.py "$1" >/dev/null 2>&1 &
   elif [ -n "$NODE" ]; then "$NODE" serve.js "$1" >/dev/null 2>&1 &
   else echo "Couldn't find python3 or node to run the local server."; read -r; exit 1; fi
   SERVER_PID=$!

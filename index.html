@@ -82,6 +82,7 @@
   <span id="statePill" class="pill">READY</span>
   <span class="clock" id="clock">00:00</span>
   <span class="pill" id="sizePill" title="Recorded so far">0 MB</span>
+  <span class="pill" id="helperPill" title="TakesHelper: cursor, screen context, live upload and share link">HELPER OFF</span>
   <span class="grow"></span>
   <span class="pill" id="modePill">MANUAL</span>
   <span class="pill" id="speechPill"><span class="speechdot" id="speechDot"></span>voice off</span>
@@ -186,15 +187,28 @@ Then click ✨ Format for prompter."></textarea>
         <button id="pickFolder">Choose recordings folder</button>
         <div class="folder" id="folderLabel">No folder chosen: files will download when you stop.</div>
       </div>
-      <div class="row" style="margin-bottom:12px">
+      <div class="row" style="margin-bottom:10px">
         <div><label>Take name</label><input type="text" id="takeName" placeholder="e.g. memecoin-strategy"></div>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="check"><input type="checkbox" id="screenOn"> Record the screen</label>
+        <button id="pickScreen" title="Chrome asks which screen to share; it stays shared between takes until you stop sharing">Choose screen…</button>
+        <div class="folder" id="screenLabel"></div>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <label class="check" title="Needs TakesHelper (menu bar) and ~/Movies/Takes as the recordings folder"><input type="checkbox" id="helperOn"> TakesHelper: cursor, screen context, upload while recording, share link</label>
       </div>
       <div class="bigbtns">
         <button id="recBtn" class="danger">● Start recording</button>
+        <button id="pauseBtn" disabled>❚❚ Pause</button>
         <button id="stopBtn" disabled>■ Stop and save</button>
         <button id="repairBtn" title="Joins leftover .part files if Chrome or the Mac crashed mid-take">Repair a crashed take</button>
       </div>
-      <div class="hint">Each take saves camA, camB and a separate mic file, plus markers, transcript and the script, in its own folder.</div>
+      <div class="row" id="shareRow" hidden style="margin-top:10px">
+        <div class="folder">Share link: <b id="shareLink"></b> · <span id="shareNote"></span></div>
+        <button id="copyLink">Copy</button>
+      </div>
+      <div class="hint">Each take saves camA, camB, a separate mic file and (optionally) the screen and system audio, plus markers, transcript and the script, in its own folder.</div>
     </section>
 
     <section>
@@ -203,6 +217,7 @@ Then click ✨ Format for prompter."></textarea>
         <kbd>Space</kbd><span>Manual: pause / resume scroll. Voice: hold / release (freeze while you riff)</span>
         <kbd>R</kbd><span>Retake: back to start of this sentence + bad-take marker (press twice = sentence before)</span>
         <kbd>K</kbd><span>Keep: mark a joke or ad-lib you liked</span>
+        <kbd>P</kbd><span>Pause / resume recording (every file skips the pause)</span>
         <kbd>↑ / ↓</kbd><span>Previous / next sentence &nbsp;·&nbsp; with Shift: paragraph</span>
         <kbd>← / →</kbd><span>Manual speed slower / faster</span>
         <kbd>1 – 9</kbd><span>Jump to section</span>

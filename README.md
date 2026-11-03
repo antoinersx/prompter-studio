@@ -89,6 +89,7 @@ Keys work in both windows, so you can map them to a Stream Deck.
 | Space | Manual: pause/resume. Voice: hold/release |
 | R | Retake: back to start of this sentence + marker (twice = sentence before) |
 | K | Keep: mark an ad-lib you liked |
+| P | Pause / resume recording (every file skips the pause) |
 | ↑ / ↓ | Previous / next sentence (Shift: paragraph) |
 | ← / → | Manual scroll slower / faster |
 | 1–9 | Jump to section |
@@ -97,6 +98,25 @@ Keys work in both windows, so you can map them to a Stream Deck.
 | M | Mirror text |
 | F | Full screen (inside the prompter window) |
 | Shift+Enter | Start · press twice to stop |
+
+## Screen, pause and TakesHelper (take format v2)
+
+- **Record the screen**: tick it in Record. Chrome asks which screen once; the screen stays shared between
+  takes until you click Chrome's "Stop sharing". It is saved as `screen.mp4` (H.264, 8 Mbps, variable frame rate).
+  If Chrome offers system audio, it is saved as `system.m4a`.
+- **Pause** (button or **P**): every recorder pauses at once, so the files skip the pause. `session.json`
+  lists the pauses on the take clock. Markers and transcript `t` are in recorded time (pauses removed), so
+  they line up with the files.
+- **TakesHelper** (the menu-bar app in `pipeline/record/helper`): when the recordings folder is
+  `~/Movies/Takes`, each take is also sent to the helper over `ws://127.0.0.1:47811`. The helper records the
+  cursor, clicks and screen context, uploads the files while you record, runs the transcript after you stop and
+  makes the share link. The link shows under the record buttons as soon as the take starts. The page sends a
+  heartbeat every 5 s; if the tab closes, the helper finishes the take on its own after 30 s.
+- `serve.py` (started by **Start Prompter Studio.command**) tells the page where the take folder is on disk,
+  and gives it the helper token from `~/.config/takes/helper.json`. It only answers same-origin requests from
+  localhost.
+- `session.json` is take format v2 (`version: 2`, `source: "browser"`, `files.<key>.startOffsetMs`,
+  `pausesRemoved`, `pauses`) and keeps every field the `prompter-takes` skill reads.
 
 ## How voice follow works
 
@@ -124,6 +144,7 @@ node tests/follow.stress.js   # 2,000-word script speed + random chatter
 node tests/format.test.js     # Format for prompter
 python3 tests/e2e.py          # full app in headless Chrome with two fake cameras (needs playwright)
 python3 tests/phone_e2e.py    # phone mode in an iPhone-sized viewport
+python3 tests/takes_e2e.py    # screen track, pause, TakesHelper socket, session.json v2 (needs TakesHelper built)
 ```
 
 ## Built with Claude
