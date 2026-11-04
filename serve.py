@@ -5,8 +5,8 @@
 
 GET  /api/takes/locate?folder=<take folder>&probe=<file>
      Finds the take folder Chrome just created (the browser only has a folder handle, not a path): the
-     folder must be inside TakesHelper's takesRoot (~/Movies/Takes) and contain the probe file the page
-     wrote. Answers {path, root, port, token} from ~/.config/takes/helper.json.
+     page writes the probe file into its recordings folder, which must be TakesHelper's takesRoot
+     (~/Movies/Takes), and the take folder must exist in it. Answers {path, root, port, token} from ~/.config/takes/helper.json.
 POST /api/takes/open-helper
      Opens ~/Applications/TakesHelper.app (in the background) when the page can't reach its socket.
 
@@ -61,8 +61,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.reply(400, {"error": "bad folder or probe"})
         root = Path(cfg.get("takesRoot", "~/Movies/Takes")).expanduser().resolve()
         take = root / folder if folder else root
-        if not (take / probe).is_file():
+        if not (root / probe).is_file():
             return self.reply(404, {"error": f"the recordings folder is not {root}", "root": str(root)})
+        if not take.is_dir():
+            return self.reply(404, {"error": f"no take folder {folder} in {root}", "root": str(root)})
         self.reply(200, {"path": str(take), "root": str(root), "port": cfg.get("port", 47811), "token": cfg.get("token")})
 
     def do_POST(self):

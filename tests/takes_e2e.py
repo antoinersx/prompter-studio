@@ -8,7 +8,7 @@ uploaded), records ~5 s, pauses 3 s, records ~4 s, stops, then checks session.js
 (pauses removed) and the helper's take folder (same pauses, markers, finish pass ran, share link shown).
 Files go to Chrome's private file system (OPFS); the page is told the take path through a ?test hook.
 """
-import asyncio, base64, json, os, subprocess, sys, tempfile, time
+import asyncio, base64, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 from playwright.async_api import async_playwright
 
@@ -69,6 +69,26 @@ async def record(tmp):
         return link, {k: base64.b64decode(v) for k, v in files.items()}
 
 
+def check_locate(tmp):
+    """The recording uses a stubbed locate (OPFS has no path), so check the real endpoint the way the page calls it:
+    probe file in the recordings folder, take folder inside it."""
+    root, take = tmp / "takes", tmp / "takes" / "2026-01-01_0000_locate"
+    take.mkdir()
+    (root / "ps-probe-x.txt").write_text("")
+    try:
+        with urllib.request.urlopen(f"http://localhost:{WEB}/api/takes/locate?folder={take.name}&probe=ps-probe-x.txt") as r:
+            j = json.load(r)
+        assert j["path"] == str(take.resolve()) and j["token"] == TOKEN, j
+        try:
+            urllib.request.urlopen(f"http://localhost:{WEB}/api/takes/locate?folder=missing&probe=ps-probe-x.txt")
+            raise AssertionError("locate accepted a missing take folder")
+        except urllib.error.HTTPError as e:
+            assert e.code == 404
+    finally:
+        (root / "ps-probe-x.txt").unlink()
+        take.rmdir()
+
+
 def duration(path):
     return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
                                 capture_output=True, text=True).stdout)
@@ -85,6 +105,7 @@ def main():
              subprocess.Popen([sys.executable, str(APP / "serve.py"), str(WEB)], env=env)]
     try:
         time.sleep(1.5)
+        check_locate(tmp)
         link, files = asyncio.run(record(tmp))
     finally:
         for p in procs:
