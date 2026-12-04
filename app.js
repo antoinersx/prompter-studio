@@ -164,6 +164,148 @@
     toast("Restored the script from before formatting.");
   }
 
+  let aiFormatting = false;
+  async function formatWithClaude() {
+    if (aiFormatting) return;
+    if (!S.script.trim()) { toast("Paste a script first."); return; }
+    const btn = $("formatAiBtn");
+    const origLabel = btn.textContent;
+    const fit = charsPerLine();
+    const max = Math.max(16, Math.min(48, fit.n));
+    aiFormatting = true;
+    btn.disabled = true;
+    btn.textContent = "Formatting with Claude…";
+    try {
+      const r = await fetch("/api/format-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ script: S.script, maxChars: max, spell: S.spell }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.text) throw new Error(j.error || `HTTP ${r.status}`);
+      undoStack.push(S.script); if (undoStack.length > 20) undoStack.shift();
+      $("script").value = S.script = j.text; save(); onScriptEdited();
+      $("undoFormat").disabled = false;
+      toast(`✓ Formatted with local Claude (target ~${max} chars/line). Click Undo to revert.`, 7000);
+    } catch (err) {
+      toast(`Claude format failed: ${err.message}`, 9000);
+    } finally {
+      aiFormatting = false;
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
+  }
+
+  // ---------------- recording queue (preloaded scripts from other AI projects) ----------------
+  let queueItems = [], activeQueueId = null, queueShowDone = false;
+
+  function renderBrief() {
+    const bar = $("briefBanner");
+    if (!bar) return;
+    const item = queueItems.find(x => x.id === activeQueueId);
+    if (!item || (!item.brief && !item.project)) { bar.classList.remove("show"); return; }
+    $("briefProj").textContent = item.project || "SCRIPT";
+    $("briefTitle").textContent = item.title || "";
+    $("briefBody").textContent = item.brief || "No director brief provided.";
+    $("briefDoneBtn").textContent = item.status === "done" ? "↺ Reopen" : "✓ Mark done";
+    bar.classList.add("show");
+  }
+
+  function loadQueueItem(item) {
+    if (!item) return;
+    if (S.script.trim() && S.script !== item.script) {
+      undoStack.push(S.script); if (undoStack.length > 20) undoStack.shift();
+      $("undoFormat").disabled = false;
+    }
+    activeQueueId = item.id;
+    $("script").value = S.script = item.script || "";
+    if (item.title) {
+      S.takeName = item.title;
+      $("takeName").value = S.takeName;
+    }
+    save();
+    clearTimeout(reparseTimer);
+    M = parseScript(S.script);
+    follower = makeFollower(M);
+    curTok = 0;
+    follower.setCursor(0);
+    heardReset();
+    updateScriptStats();
+    renderPrompter();
+    renderBrief();
+    renderQueue();
+    toast(`Loaded “${item.title}”${item.project ? ` (${item.project})` : ""}.`, 4000);
+  }
+
+  async function setQueueStatus(id, status) {
+    try {
+      const r = await fetch("/api/queue/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status }),
+      });
+      if (!r.ok) return;
+      if (status === "delete" && activeQueueId === id) activeQueueId = null;
+      await loadQueue();
+    } catch { /* ignore */ }
+  }
+
+  function renderQueue() {
+    const list = $("queueList");
+    if (!list) return;
+    const pending = queueItems.filter(x => x.status !== "done");
+    const visible = queueShowDone ? queueItems : pending;
+    $("queueCount").textContent = String(pending.length);
+    list.textContent = "";
+    $("queueHint").style.display = visible.length ? "none" : "block";
+    for (const item of visible) {
+      const row = document.createElement("div");
+      row.className = "qitem" + (item.id === activeQueueId ? " active" : "") + (item.status === "done" ? " done" : "");
+      const meta = document.createElement("div");
+      meta.className = "qmeta";
+      const title = document.createElement("div");
+      title.className = "qtitle";
+      if (item.project) {
+        const badge = document.createElement("span");
+        badge.className = "qproj";
+        badge.textContent = item.project;
+        title.appendChild(badge);
+      }
+      const tspan = document.createElement("span");
+      tspan.textContent = item.title || item.id;
+      title.appendChild(tspan);
+      meta.appendChild(title);
+      if (item.brief) {
+        const b = document.createElement("div");
+        b.className = "qbrief";
+        b.textContent = item.brief;
+        meta.appendChild(b);
+      }
+      const loadBtn = document.createElement("button");
+      loadBtn.type = "button";
+      loadBtn.textContent = item.id === activeQueueId ? "Loaded" : "Load";
+      loadBtn.onclick = () => loadQueueItem(item);
+      const doneBtn = document.createElement("button");
+      doneBtn.type = "button";
+      doneBtn.title = item.status === "done" ? "Move back to pending" : "Mark recorded / done";
+      doneBtn.textContent = item.status === "done" ? "↺" : "✓";
+      doneBtn.onclick = () => setQueueStatus(item.id, item.status === "done" ? "pending" : "done");
+      row.append(meta, loadBtn, doneBtn);
+      list.appendChild(row);
+    }
+    renderBrief();
+  }
+
+  async function loadQueue() {
+    try {
+      const r = await fetch("/api/queue");
+      if (!r.ok) return;
+      const j = await r.json();
+      queueItems = Array.isArray(j.items) ? j.items : [];
+      renderQueue();
+    } catch { /* static server without /api/queue */ }
+  }
+
   // ---------------- prompter window ----------------
   let pw = null, tops = [], heights = [], lastTs = 0, pos = 0, target = 0, playing = false, countdownActive = false, doneUpTo = 0;
   const pd = () => (pw && !pw.closed && pw.__psReady ? pw.document : null);
@@ -1062,6 +1204,10 @@
     saving = false; setRecUI();
     const total = tracks.reduce((a, t) => a + t.sink.bytes, 0);
     toast(dir ? `✓ Saved ${fmtMB(total)} to ${rootDir.name}/${s.folderName}` : `✓ Saved ${fmtMB(total)} to Downloads`, 15000);
+    if (activeQueueId) {
+      const q = queueItems.find(x => x.id === activeQueueId);
+      if (q && q.status !== "done") setQueueStatus(q.id, "done");
+    }
     playing = false; updateSpeechPill();
   }
 
@@ -1234,7 +1380,16 @@
     ta.value = S.script;
     ta.addEventListener("input", () => { S.script = ta.value; save(); onScriptEdited(); });
     $("formatBtn").onclick = formatNow;
+    $("formatAiBtn").onclick = formatWithClaude;
     $("undoFormat").onclick = undoFormat;
+    $("queueRefresh").onclick = loadQueue;
+    $("queueShowDone").onchange = e => { queueShowDone = e.target.checked; renderQueue(); };
+    $("briefDoneBtn").onclick = () => {
+      const item = queueItems.find(x => x.id === activeQueueId);
+      if (item) setQueueStatus(item.id, item.status === "done" ? "pending" : "done");
+    };
+    $("briefCloseBtn").onclick = () => { activeQueueId = null; renderBrief(); renderQueue(); };
+    window.addEventListener("focus", loadQueue);
     $("spell").checked = S.spell; $("spell").onchange = e => { S.spell = e.target.checked; save(); };
     $("loadFile").onclick = () => $("fileInput").click();
     $("fileInput").onchange = async e => {
@@ -1279,6 +1434,7 @@
     bind();
     updateScriptStats();
     setMode(S.mode);
+    loadQueue();
     setHelperState(S.helper ? "ready" : "off"); showScreen();
     rootDir = (await idbGet("rootDir")) || null; showFolder();
     if (!window.MediaRecorder || !window.showDirectoryPicker || !(window.SpeechRecognition || window.webkitSpeechRecognition)) {

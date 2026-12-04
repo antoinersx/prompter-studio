@@ -1,24 +1,163 @@
 #!/usr/bin/env python3
-"""Local server for Prompter Studio: static files plus two endpoints for TakesHelper.
+"""Local server for Prompter Studio: static files, TakesHelper bridge, recording queue, and local Claude formatter.
 
     python3 serve.py 8765
 
 GET  /api/takes/locate?folder=<take folder>&probe=<file>
-     Finds the take folder Chrome just created (the browser only has a folder handle, not a path): the
-     page writes the probe file into its recordings folder, which must be TakesHelper's takesRoot
-     (~/Movies/Takes), and the take folder must exist in it. Answers {path, root, port, token} from ~/.config/takes/helper.json.
+     Finds the take folder Chrome just created inside TakesHelper's takesRoot (~/Movies/Takes).
 POST /api/takes/open-helper
      Opens ~/Applications/TakesHelper.app (in the background) when the page can't reach its socket.
+GET  /api/queue
+     Lists preloaded scripts from ~/.prompter-studio/queue (supports .json and .md files).
+POST /api/queue
+     Adds a new preloaded script {title, project, brief, script, source} to ~/.prompter-studio/queue.
+POST /api/queue/status
+     Updates a queued item's status ("pending" | "done" | "delete").
+POST /api/format-ai
+     Reformats a messy raw script into clean teleprompter lines using the local logged-in Claude CLI.
 
-Both only answer same-origin requests to localhost, so other web pages can't read the helper token.
+All API endpoints only answer same-origin / local script requests on localhost.
 """
-import http.server, json, os, subprocess, sys
+import datetime, http.server, json, os, re, shutil, subprocess, sys
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get("TAKES_CONFIG_DIR", "~/.config/takes")).expanduser() / "helper.json"
 HELPER_APP = Path("~/Applications/TakesHelper.app").expanduser()
+QUEUE_DIR = Path(os.environ.get("PROMPTER_QUEUE_DIR", "~/.prompter-studio/queue")).expanduser()
+
+
+def find_claude():
+    p = shutil.which("claude")
+    if p:
+        return p
+    for cand in ("~/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"):
+        cp = Path(cand).expanduser()
+        if cp.is_file() and os.access(cp, os.X_OK):
+            return str(cp)
+    return None
+
+
+def slugify(s):
+    s = re.sub(r"[^a-z0-9]+", "-", str(s or "script").lower()).strip("-")
+    return (s[:48] or "script")
+
+
+def parse_md_item(path: Path):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    meta = {}
+    body = text
+    m = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", text, re.S)
+    if m:
+        for line in m.group(1).splitlines():
+            kv = line.split(":", 1)
+            if len(kv) == 2:
+                meta[kv[0].strip().lower()] = kv[1].strip().strip('"').strip("'")
+        body = m.group(2)
+    mtime = datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).isoformat()
+    return {
+        "id": path.stem,
+        "project": meta.get("project", ""),
+        "title": meta.get("title", path.stem.replace("-", " ").replace("_", " ").strip()),
+        "brief": meta.get("brief", ""),
+        "source": meta.get("source", "file"),
+        "status": meta.get("status", "pending"),
+        "createdAt": meta.get("createdat", meta.get("created_at", mtime)),
+        "script": body.strip(),
+        "_ext": ".md",
+    }
+
+
+def load_queue():
+    QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    items = []
+    for p in sorted(QUEUE_DIR.iterdir()):
+        if p.name.startswith(".") or not p.is_file():
+            continue
+        try:
+            if p.suffix == ".json":
+                d = json.loads(p.read_text(encoding="utf-8"))
+                mtime = datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc).isoformat()
+                items.append({
+                    "id": str(d.get("id") or p.stem),
+                    "project": str(d.get("project") or ""),
+                    "title": str(d.get("title") or p.stem),
+                    "brief": str(d.get("brief") or ""),
+                    "source": str(d.get("source") or ""),
+                    "status": "done" if d.get("status") == "done" else "pending",
+                    "createdAt": str(d.get("createdAt") or mtime),
+                    "script": str(d.get("script") or ""),
+                })
+            elif p.suffix in (".md", ".txt"):
+                item = parse_md_item(p)
+                item.pop("_ext", None)
+                items.append(item)
+        except Exception:
+            continue
+    items.sort(key=lambda x: (0 if x["status"] == "pending" else 1, x["createdAt"]), reverse=False)
+    # Pending first (newest first), then done (newest first)
+    pending = sorted([x for x in items if x["status"] != "done"], key=lambda x: x["createdAt"], reverse=True)
+    done = sorted([x for x in items if x["status"] == "done"], key=lambda x: x["createdAt"], reverse=True)
+    return pending + done
+
+
+def find_queue_file(item_id: str):
+    if not item_id or "/" in item_id or "\\" in item_id or item_id in (".", ".."):
+        return None
+    for ext in (".json", ".md", ".txt"):
+        p = QUEUE_DIR / f"{item_id}{ext}"
+        if p.is_file():
+            return p
+    return None
+
+
+def format_with_claude(script: str, max_chars: int = 34, spell: bool = True):
+    claude = find_claude()
+    if not claude:
+        raise RuntimeError("Local Claude CLI not found (expected `claude` in PATH or ~/.local/bin/claude).")
+    max_chars = max(16, min(55, int(max_chars or 34)))
+    spell_rule = (
+        "Spell out numbers, currency, percentages, and symbols the way they are spoken aloud "
+        "(e.g. '$10,400' -> 'ten thousand four hundred dollars', '20%' -> 'twenty percent')."
+        if spell else
+        "Keep numbers and symbols concise and easy to read at a glance."
+    )
+    sys_prompt = (
+        "You are a teleprompter script formatter for Prompter Studio.\n"
+        "Convert the user's raw script into clean, ready-to-read teleprompter text using ONLY these rules:\n"
+        "1. Preserve the speaker's exact meaning, facts, and voice. Do NOT invent new content or rewrite their style.\n"
+        "2. Strip non-spoken clutter: markdown bold/italics/links/tables/bullet symbols, timestamps, speaker labels, "
+        "and editor meta-instructions that should not be spoken.\n"
+        "3. Format section headings as `# Short Section Title` on their own line.\n"
+        "4. Convert real visual/delivery directions (B-roll, pause, smile, show chart) into concise `[CUE]` tags in ALL CAPS.\n"
+        "5. Use `*word*` sparingly for strong spoken emphasis if the raw script clearly emphasizes a word.\n"
+        f"6. Break spoken text into natural breath-sized phrases of at most {max_chars} characters per line. "
+        "Put a blank line between paragraphs.\n"
+        f"7. {spell_rule}\n"
+        "8. Output ONLY the formatted teleprompter script — no intro, no explanation, no markdown code fences."
+    )
+    cmd = [
+        claude, "-p",
+        "--model", "sonnet",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--setting-sources", "",
+        "--tools", "",
+        "--system-prompt", sys_prompt,
+    ]
+    res = subprocess.run(cmd, input=script, text=True, capture_output=True, timeout=90)
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(err[:300] or f"claude exited with code {res.returncode}")
+    out = res.stdout.strip()
+    # Strip accidental wrapping code fence if the model ever adds one
+    out = re.sub(r"^```[a-zA-Z]*\n", "", out)
+    out = re.sub(r"\n```$", "", out).strip()
+    if not out:
+        raise RuntimeError("Claude returned an empty response.")
+    return out
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -40,6 +179,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def read_json(self, max_bytes=2_000_000):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > max_bytes:
+            return None
+        try:
+            return json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception:
+            return None
+
     def local_same_origin(self):
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
         site = self.headers.get("Sec-Fetch-Site")
@@ -47,6 +195,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path == "/api/queue":
+            if not self.local_same_origin():
+                return self.reply(403, {"error": "forbidden"})
+            return self.reply(200, {"queueDir": str(QUEUE_DIR), "items": load_queue()})
         if url.path != "/api/takes/locate":
             return super().do_GET()
         if not self.local_same_origin():
@@ -68,14 +220,81 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.reply(200, {"path": str(take), "root": str(root), "port": cfg.get("port", 47811), "token": cfg.get("token")})
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/takes/open-helper":
-            return self.reply(404, {"error": "not found"})
+        path = urlparse(self.path).path
         if not self.local_same_origin():
             return self.reply(403, {"error": "forbidden"})
-        if not HELPER_APP.exists():
-            return self.reply(404, {"error": f"{HELPER_APP} not found"})
-        subprocess.run(["open", "-g", str(HELPER_APP)], check=False)
-        self.reply(200, {"ok": True})
+
+        if path == "/api/takes/open-helper":
+            if not HELPER_APP.exists():
+                return self.reply(404, {"error": f"{HELPER_APP} not found"})
+            subprocess.run(["open", "-g", str(HELPER_APP)], check=False)
+            return self.reply(200, {"ok": True})
+
+        if path == "/api/queue":
+            data = self.read_json()
+            if not isinstance(data, dict) or not str(data.get("script") or "").strip():
+                return self.reply(400, {"error": "JSON body with non-empty `script` is required"})
+            QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            title = str(data.get("title") or "Untitled take").strip()
+            item_id = slugify(data.get("id") or f"{now.strftime('%Y-%m-%d_%H%M%S')}_{title}")
+            item = {
+                "id": item_id,
+                "project": str(data.get("project") or "").strip(),
+                "title": title,
+                "brief": str(data.get("brief") or "").strip(),
+                "source": str(data.get("source") or "").strip(),
+                "status": "done" if data.get("status") == "done" else "pending",
+                "createdAt": str(data.get("createdAt") or now.isoformat()),
+                "script": str(data.get("script")).strip(),
+            }
+            (QUEUE_DIR / f"{item_id}.json").write_text(json.dumps(item, indent=2) + "\n", encoding="utf-8")
+            return self.reply(200, {"ok": True, "item": item})
+
+        if path == "/api/queue/status":
+            data = self.read_json()
+            if not isinstance(data, dict):
+                return self.reply(400, {"error": "bad json"})
+            item_id = str(data.get("id") or "")
+            status = str(data.get("status") or "")
+            p = find_queue_file(item_id)
+            if not p:
+                return self.reply(404, {"error": "queue item not found"})
+            if status == "delete":
+                p.unlink(missing_ok=True)
+                return self.reply(200, {"ok": True})
+            if status not in ("pending", "done"):
+                return self.reply(400, {"error": "status must be pending, done, or delete"})
+            if p.suffix == ".json":
+                d = json.loads(p.read_text(encoding="utf-8"))
+                d["status"] = status
+                p.write_text(json.dumps(d, indent=2) + "\n", encoding="utf-8")
+            else:
+                # Convert .md/.txt to .json on status change so status persists cleanly
+                item = parse_md_item(p)
+                item.pop("_ext", None)
+                item["status"] = status
+                (QUEUE_DIR / f"{item_id}.json").write_text(json.dumps(item, indent=2) + "\n", encoding="utf-8")
+                p.unlink(missing_ok=True)
+            return self.reply(200, {"ok": True, "id": item_id, "status": status})
+
+        if path == "/api/format-ai":
+            data = self.read_json()
+            if not isinstance(data, dict) or not str(data.get("script") or "").strip():
+                return self.reply(400, {"error": "paste a script first"})
+            try:
+                formatted = format_with_claude(
+                    str(data.get("script")),
+                    max_chars=int(data.get("maxChars") or 34),
+                    spell=bool(data.get("spell", True)),
+                )
+                return self.reply(200, {"ok": True, "text": formatted})
+            except subprocess.TimeoutExpired:
+                return self.reply(504, {"error": "Claude took too long (>90s). Try a shorter section or use fast Format."})
+            except Exception as e:
+                return self.reply(500, {"error": str(e)})
+
+        return self.reply(404, {"error": "not found"})
 
 
 if __name__ == "__main__":
