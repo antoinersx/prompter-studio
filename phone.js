@@ -19,7 +19,12 @@
   function toast(msg, warn, ms = 4000) { const t = $("toast"); t.textContent = msg; t.className = warn ? "warn" : ""; t.style.display = "block"; clearTimeout(toastT); toastT = setTimeout(() => (t.style.display = "none"), ms); }
 
   // ---------- script model + prompter ----------
-  let M = window.ScriptModel.parse(S.script, F), follower = new F.Follower(M.norm), curTok = 0, doneUpTo = 0;
+  function makeFollower(m) {
+    const sentStarts = [];
+    for (const t of m.tokens) if (t.sent && t.normEnd > t.normStart) sentStarts.push(t.normStart);
+    return new F.Follower(m.norm, { sentStarts });
+  }
+  let M = window.ScriptModel.parse(S.script, F), follower = makeFollower(M), curTok = 0, doneUpTo = 0;
   let tops = [], heights = [], pos = 0, target = 0, playing = false, hold = false, counting = false, lastTs = 0;
   const box = $("script");
 
@@ -103,11 +108,12 @@
 
   // ---------- voice follow ----------
   let rec = null, wantSpeech = false, heard = [], interim = [], lastHeard = 0, speechOn = false;
-  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLockUntil = 0;
+  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLocked = false;
   function heardReset(manual) {
     heard = []; interim = [];
     for (const [idx, len] of recSeen) recCut.set(idx, len);
-    if (manual) { const t = performance.now(); navIgnoreUntil = t + 700; skipLockUntil = t + 3000; }
+    if (manual) { navIgnoreUntil = performance.now() + 700; skipLocked = true; }
+    else skipLocked = false;
   }
   function startSpeech() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -149,8 +155,8 @@
   function stopSpeech() { wantSpeech = false; if (rec) { try { rec.abort(); } catch { /* ignore */ } } rec = null; speechOn = false; }
   function feed() {
     if (hold || S.mode !== "voice" || counting) return;
-    const ev = follower.update(heard.concat(interim).slice(-16), { allowSkip: performance.now() >= skipLockUntil }); if (!ev) return;
-    if (ev.type === "advance") skipLockUntil = 0;
+    const ev = follower.update(heard.concat(interim).slice(-16), { allowSkip: !skipLocked }); if (!ev) return;
+    if (ev.type === "advance") skipLocked = false;
     const t = ev.to >= M.norm.length ? M.tokens.length : M.normTok[ev.to];
     setTok(t); target = centerY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true }); else if (ev.type === "skip") mark("skip-ahead", { auto: true });
@@ -286,7 +292,7 @@
   function openSheet(id) { document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("open", s.id === id)); }
   function closeSheets() { document.querySelectorAll(".sheet").forEach(s => s.classList.remove("open")); }
   function segOn(id, v) { document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle("on", b.dataset.v === v)); }
-  function reparse() { const keep = curTok; M = window.ScriptModel.parse(S.script, F); follower = new F.Follower(M.norm); curTok = clampTok(keep); follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); render(); }
+  function reparse() { const keep = curTok; M = window.ScriptModel.parse(S.script, F); follower = makeFollower(M); curTok = clampTok(keep); follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); render(); }
   const undo = [];
   function charsPerLine() {
     const probe = document.createElement("span"); probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";

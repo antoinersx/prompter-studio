@@ -58,8 +58,13 @@
   function toast(text, ms = 5000) { $("notice").textContent = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $("notice").textContent = ""; }, ms); }
 
   // ---------------- script model ----------------
+  function makeFollower(model) {
+    const sentStarts = [];
+    for (const t of model.tokens) if (t.sent && t.normEnd > t.normStart) sentStarts.push(t.normStart);
+    return new F.Follower(model.norm, { sentStarts });
+  }
   let M = parseScript(S.script);
-  let follower = new F.Follower(M.norm);
+  let follower = makeFollower(M);
   let curTok = 0;
 
   function parseScript(text) { return window.ScriptModel.parse(text, F); }
@@ -79,11 +84,27 @@
     return M.tokens.slice(s, e).map(t => t.raw).join(" ");
   }
 
+  function renderSectionBar() {
+    const bar = $("sectionBar");
+    if (!bar) return;
+    bar.textContent = "";
+    M.sections.forEach((sec, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.sec = String(idx);
+      btn.textContent = idx < 9 ? `${idx + 1}. ${sec.title}` : sec.title;
+      btn.title = idx < 9 ? `Jump to section (key ${idx + 1})` : "Jump to section";
+      btn.onclick = () => { gotoTok(sec.tok); mark("section", { section: sec.title }); };
+      bar.appendChild(btn);
+    });
+  }
+
   function updateScriptStats() {
     const words = M.norm.length;
     $("wordCount").textContent = `${words.toLocaleString()} words`;
     $("estRuntime").textContent = `~${fmtClock(words / (S.wpm || 150) * 60)} at ${S.wpm} wpm`;
     $("sectionCount").textContent = `${M.sections.length} section${M.sections.length === 1 ? "" : "s"}`;
+    renderSectionBar();
   }
 
   let reparseTimer;
@@ -92,7 +113,7 @@
     reparseTimer = setTimeout(() => {
       const keep = curTok;
       M = parseScript(S.script);
-      follower = new F.Follower(M.norm);
+      follower = makeFollower(M);
       curTok = clampTok(keep);
       follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length);
       heardReset();
@@ -280,27 +301,48 @@
       if (pos < 0) pos = 0;
       setCurTok(tokAtY(pos));
     } else {
-      pos += (target - pos) * Math.min(1, dt * 7);
+      const rate = performance.now() < manualGlideUntil ? 18 : 7;
+      pos += (target - pos) * Math.min(1, dt * rate);
     }
     d.getElementById("script").style.transform = `translate3d(0, ${(readY - pos).toFixed(1)}px, 0)`;
     pw.requestAnimationFrame(loop);
   }
 
-  function gotoTok(i) {
+  let scrollBackMarkTimer = null, scrollBackOrigin = null, manualGlideUntil = 0;
+  function scheduleScrollBackRetake(prevTok, nextTok) {
+    if (!recording || paused || nextTok >= prevTok) return;
+    if (scrollBackOrigin == null) scrollBackOrigin = prevTok;
+    clearTimeout(scrollBackMarkTimer);
+    scrollBackMarkTimer = setTimeout(() => {
+      const origin = scrollBackOrigin;
+      scrollBackOrigin = null;
+      scrollBackMarkTimer = null;
+      if (recording && !paused && curTok < origin) {
+        mark("retake", { auto: true, via: "scroll-back" });
+      }
+    }, 900);
+  }
+
+  function gotoTok(i, opts) {
+    const prev = curTok;
     i = clampTok(i);
     if (S.mode === "voice") {
       follower.setCursor(M.tokens[i] ? M.tokens[i].normStart : M.norm.length);
       heardReset({ manual: true });
+      manualGlideUntil = performance.now() + 500;
     }
     setCurTok(i);
     paintTo(i, true);
     target = centerY(i);
     if (S.mode === "manual") pos = target;
+    if (opts && opts.fromScrollBack) scheduleScrollBackRetake(prev, i);
+    updateSpeechPill();
   }
 
   function onWheel(e) {
     e.preventDefault();
     if (!M.tokens.length || !pw || pw.closed) return;
+    const prev = curTok;
     const scale = e.deltaMode === 1 ? S.fontSize * 1.3 : e.deltaMode === 2 ? pw.innerHeight : 1;
     const maxPos = centerY(M.tokens.length);
     const nextPos = Math.max(0, Math.min(maxPos, target + e.deltaY * scale));
@@ -312,20 +354,25 @@
     setCurTok(tok);
     paintTo(tok, true);
     target = pos = nextPos;
+    if (e.deltaY < 0) scheduleScrollBackRetake(prev, tok);
+    updateSpeechPill();
   }
 
   // ---------------- voice follow (Chrome speech recognition) ----------------
   let rec = null, speechWanted = false, voiceHold = false, finalWords = [], interimWords = [], lastHeard = 0, speechState = "off", localFailed = false;
-  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLockUntil = 0;
+  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLocked = false, waitingAtLine = false;
 
   function heardReset(opts) {
     finalWords = [];
     interimWords = [];
     for (const [idx, len] of recSeen) recCut.set(idx, len);
     if (opts && opts.manual) {
-      const now = performance.now();
-      navIgnoreUntil = now + 700;
-      skipLockUntil = now + 3000;
+      navIgnoreUntil = performance.now() + 700;
+      skipLocked = true;
+      waitingAtLine = true;
+    } else {
+      skipLocked = false;
+      waitingAtLine = false;
     }
   }
 
@@ -401,10 +448,11 @@
   function feedHeard() {
     if (voiceHold || S.mode !== "voice" || countdownActive) return;
     const heard = finalWords.concat(interimWords).slice(-16);
-    const allowSkip = performance.now() >= skipLockUntil;
-    const ev = follower.update(heard, { allowSkip });
+    const ev = follower.update(heard, { allowSkip: !skipLocked });
     if (!ev) return;
-    if (ev.type === "advance") skipLockUntil = 0;
+    if (ev.type === "advance") {
+      if (skipLocked || waitingAtLine) { skipLocked = false; waitingAtLine = false; updateSpeechPill(); }
+    }
     setCurTok(tokForNorm(follower.cursor));
     target = centerY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true, jumpedBackWords: ev.from - ev.to });
@@ -416,13 +464,13 @@
     const heardRecently = performance.now() - lastHeard < 600;
     const on = speechState === "on";
     dot.className = "speechdot" + (on ? (heardRecently ? " heard" : " on") : "");
-    $("speechPill").lastChild.textContent = S.mode !== "voice" ? "voice off" : voiceHold ? "voice on hold" : on ? "listening" : speechWanted ? "starting…" : "voice off";
+    $("speechPill").lastChild.textContent = S.mode !== "voice" ? "voice off" : voiceHold ? "voice on hold" : waitingAtLine ? "waiting at line" : on ? "listening" : speechWanted ? "starting…" : "voice off";
     const d = pd();
     if (d) {
       d.getElementById("dot").className = "dot" + (on ? (heardRecently ? " heard" : " on") : "");
       const st = d.getElementById("state");
-      st.textContent = S.mode === "voice" ? (voiceHold ? "VOICE · HOLD" : on ? "VOICE" : "VOICE · STARTING") : (playing ? "MANUAL" : "MANUAL · PAUSED");
-      st.className = voiceHold || (S.mode === "manual" && !playing) ? "hold" : "";
+      st.textContent = S.mode === "voice" ? (voiceHold ? "VOICE · HOLD" : waitingAtLine ? "VOICE · WAITING AT LINE" : on ? "VOICE" : "VOICE · STARTING") : (playing ? "MANUAL" : "MANUAL · PAUSED");
+      st.className = voiceHold || waitingAtLine || (S.mode === "manual" && !playing) ? "hold" : "";
     }
   }
 
@@ -1116,8 +1164,10 @@
     } else if (k === "r" || k === "R") retake();
     else if (k === "k" || k === "K") mark("keep");
     else if ((k === "p" || k === "P") && recording) paused ? resumeRecording() : pauseRecording();
-    else if (k === "ArrowUp") gotoTok(e.shiftKey ? (curTok > 0 && M.tokens[curTok - 1] && startOf(curTok, "para") === curTok ? prevFlag(curTok, "para") : startOf(curTok, "para")) : (startOf(curTok, "sent") === curTok ? prevFlag(curTok, "sent") : startOf(curTok, "sent")));
+    else if (k === "ArrowUp") gotoTok(e.shiftKey ? (curTok > 0 && M.tokens[curTok - 1] && startOf(curTok, "para") === curTok ? prevFlag(curTok, "para") : startOf(curTok, "para")) : (startOf(curTok, "sent") === curTok ? prevFlag(curTok, "sent") : startOf(curTok, "sent")), { fromScrollBack: true });
     else if (k === "ArrowDown") gotoTok(nextFlag(curTok, e.shiftKey ? "para" : "sent"));
+    else if (k === "PageUp") gotoTok(tops.length ? tokAtY(Math.max(0, centerY(curTok) - S.fontSize * 1.3 * 5)) : prevFlag(curTok, "para"), { fromScrollBack: true });
+    else if (k === "PageDown") gotoTok(tops.length ? tokAtY(Math.min(centerY(M.tokens.length), centerY(curTok) + S.fontSize * 1.3 * 5)) : nextFlag(curTok, "para"));
     else if (k === "ArrowLeft") { S.speed = Math.max(10, S.speed - 10); syncSpeed(); }
     else if (k === "ArrowRight") { S.speed = Math.min(300, S.speed + 10); syncSpeed(); }
     else if (/^[1-9]$/.test(k) && !e.metaKey && !e.ctrlKey) {
@@ -1150,6 +1200,11 @@
     $("timeLeft").textContent = total ? `~${fmtClock(left / (S.wpm || 150) * 60)} of script left` : "";
     const t = M.tokens[Math.min(curTok, total - 1)];
     $("sectionNow").textContent = t && t.sec >= 0 ? `Section: ${M.sections[t.sec].title}` : "";
+    const activeSec = t ? t.sec : -1;
+    const secBar = $("sectionBar");
+    if (secBar) {
+      for (const b of secBar.children) b.classList.toggle("on", +b.dataset.sec === activeSec);
+    }
     // live sentence
     if (total) {
       const s = startOf(Math.min(curTok, total - 1), "sent"), e = Math.min(nextFlag(s, "sent"), total);

@@ -130,6 +130,7 @@
       this.S = words;
       this.n = words.length;
       this.o = Object.assign({}, DEFAULTS, opts || {});
+      this.sentStarts = opts && opts.sentStarts ? new Set(opts.sentStarts) : null;
       this.cursor = 0;   // index of the next script word to be read
     }
 
@@ -213,14 +214,16 @@
           } else if (delta > 4) {
             type = "skip"; penalty = 1.0; ok = allowSkip && r.c >= 3 && s >= o.jumpMin;
           } else {
-            type = "resay"; penalty = 1.0; ok = r.c >= 2 && s >= o.jumpMin;
+            const atSent = this.sentStarts && (this.sentStarts.has(r.lo) || this.sentStarts.has(r.lo - 1));
+            type = "resay"; penalty = atSent ? 0.6 : 1.0;
+            ok = r.c >= 2 && s >= (atSent ? Math.min(o.jumpMin, 2.2) : o.jumpMin);
           }
-          if (ok) cands.push({ type, e, s, adj: s - penalty, dist: Math.abs(delta - 1) });
+          if (ok) cands.push({ type, e, s, adj: s - penalty, dist: Math.abs(delta - 1), margin: (type === "resay" && this.sentStarts && (this.sentStarts.has(r.lo) || this.sentStarts.has(r.lo - 1))) ? 0.25 : o.jumpMargin });
         }
       }
       let best = null;
       for (const c of cands) {
-        if (c.type !== "advance" && c.s < here + o.jumpMargin) continue;
+        if (c.type !== "advance" && c.s < here + c.margin) continue;
         if (!best || c.adj > best.adj + 1e-9 || (Math.abs(c.adj - best.adj) < 1e-9 && c.dist < best.dist)) best = c;
       }
       if (!best) return null;

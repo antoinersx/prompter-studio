@@ -82,6 +82,10 @@
   .speechdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #333; margin-right: 6px; vertical-align: middle; }
   .speechdot.on { background: var(--ok); }
   .speechdot.heard { background: var(--accent); }
+  .secbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .secbar:empty { display: none; }
+  .secbar button { padding: 4px 9px; font-size: 12px; border-radius: 999px; background: #1e2128; border-color: var(--line); color: var(--dim); }
+  .secbar button.on { background: var(--accent); border-color: var(--accent); color: #111; }
   @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -137,6 +141,7 @@ Then click ✨ Format for prompter."></textarea>
       <div id="warnings"></div>
       <div class="now" id="nowLine"><span class="said">Open the prompter to start.</span></div>
       <div class="stats"><span id="progress">0%</span><span id="timeLeft"></span><span id="sectionNow"></span></div>
+      <div class="secbar" id="sectionBar"></div>
     </section>
 
     <section>
