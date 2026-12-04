@@ -43,6 +43,15 @@
   .cam .tag { position: absolute; left: 8px; top: 6px; font: 600 11px var(--mono); background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 4px; }
   .cam .res { position: absolute; right: 8px; bottom: 6px; font: 11px var(--mono); background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 4px; color: var(--dim); }
   .cam.bad { border-color: var(--rec); box-shadow: 0 0 0 2px var(--rec) inset; }
+  /* framing grid: thirds, centre line and a head target, drawn over the preview only (never recorded) */
+  .cam .guide { position: absolute; inset: 0; pointer-events: none; display: none;
+    background:
+      linear-gradient(to right, transparent calc(50% - 1px), rgba(255,220,60,.9) calc(50% - 1px), rgba(255,220,60,.9) calc(50% + 1px), transparent calc(50% + 1px)),
+      linear-gradient(to right, transparent calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% + .5px), transparent calc(66.666% + .5px)),
+      linear-gradient(to bottom, transparent calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% + .5px), transparent calc(66.666% + .5px)); }
+  .cam .guide::after { content: ""; position: absolute; left: 50%; top: 36%; width: 20%; aspect-ratio: 3/4; transform: translate(-50%, -50%);
+    border: 2px dashed rgba(255,220,60,.9); border-radius: 50%; }
+  body.guides .cam .guide { display: block; }
   .meter { height: 8px; background: #0b0c0e; border-radius: 4px; overflow: hidden; border: 1px solid var(--line); margin-top: 6px; }
   .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), var(--warn) 75%, var(--rec)); transition: width 60ms linear; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
@@ -149,9 +158,10 @@ Then click ✨ Format for prompter."></textarea>
         <div><label>Microphone</label><select id="mic"></select></div>
       </div>
       <div class="cams" style="margin-top:10px">
-        <div class="cam" id="boxA"><video id="prevA" muted playsinline autoplay></video><span class="tag">A</span><span class="res" id="resA"></span></div>
-        <div class="cam" id="boxB"><video id="prevB" muted playsinline autoplay></video><span class="tag">B</span><span class="res" id="resB"></span></div>
+        <div class="cam" id="boxA"><video id="prevA" muted playsinline autoplay></video><i class="guide"></i><span class="tag">A</span><span class="res" id="resA"></span></div>
+        <div class="cam" id="boxB"><video id="prevB" muted playsinline autoplay></video><i class="guide"></i><span class="tag">B</span><span class="res" id="resB"></span></div>
       </div>
+      <label class="hint" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="guides" style="width:auto"> Framing grid: keep your head in the dashed oval, nose on the yellow line (not recorded)</label>
       <div class="meter"><i id="meter"></i></div>
       <div class="grid3" style="margin-top:10px">
         <div><label>Resolution</label><select id="res"><option value="1920x1080">1080p</option><option value="3840x2160">4K (if camera supports)</option><option value="1280x720">720p</option></select></div>

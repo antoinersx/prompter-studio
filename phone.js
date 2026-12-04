@@ -71,7 +71,7 @@
   function snap() { target = pos = centerY(curTok); }
   function gotoTok(i) {
     i = clampTok(i);
-    if (S.mode === "voice") { follower.setCursor(M.tokens[i] ? M.tokens[i].normStart : M.norm.length); heard = []; interim = []; }
+    if (S.mode === "voice") { follower.setCursor(M.tokens[i] ? M.tokens[i].normStart : M.norm.length); heardReset(true); }
     setTok(i); paint(i, true); target = centerY(i); if (S.mode === "manual") pos = target;
   }
   const startOf = (i, f) => { for (let k = Math.min(i, M.tokens.length - 1); k >= 0; k--) if (M.tokens[k][f]) return k; return 0; };
@@ -103,21 +103,39 @@
 
   // ---------- voice follow ----------
   let rec = null, wantSpeech = false, heard = [], interim = [], lastHeard = 0, speechOn = false;
+  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLockUntil = 0;
+  function heardReset(manual) {
+    heard = []; interim = [];
+    for (const [idx, len] of recSeen) recCut.set(idx, len);
+    if (manual) { const t = performance.now(); navIgnoreUntil = t + 700; skipLockUntil = t + 3000; }
+  }
   function startSpeech() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) { toast("This browser has no speech recognition. Use Manual scroll (Safari on iPhone needs Siri/Dictation turned on).", true, 6000); return; }
     wantSpeech = true; if (rec) return;
+    recSeen.clear(); recCut.clear();
     const r = new SR(); r.continuous = true; r.interimResults = true; r.lang = S.lang;
     r.onstart = () => { speechOn = true; };
     r.onresult = e => {
+      const t = performance.now(), ignoring = t < navIgnoreUntil;
       const tmp = [];
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i], words = F.normalizePhrase(res[0].transcript);
-        if (res.isFinal) { heard.push(...words); if (recording) take.transcript.push({ t: +now().toFixed(2), text: res[0].transcript.trim() }); }
-        else tmp.push(...words);
+        recSeen.set(i, words.length);
+        if (res.isFinal) {
+          if (recording) take.transcript.push({ t: +now().toFixed(2), text: res[0].transcript.trim() });
+          const cut = ignoring ? words.length : (recCut.get(i) || 0);
+          if (cut < words.length) heard.push(...words.slice(cut));
+          recSeen.delete(i); recCut.delete(i);
+        } else if (ignoring) {
+          recCut.set(i, words.length);
+        } else {
+          const cut = recCut.get(i) || 0;
+          if (cut < words.length) tmp.push(...words.slice(cut));
+        }
       }
       if (heard.length > 60) heard = heard.slice(-60);
-      interim = tmp; lastHeard = performance.now(); feed();
+      interim = tmp; lastHeard = t; if (!ignoring) feed();
     };
     r.onerror = e => {
       if (e.error === "no-speech" || e.error === "aborted") return;
@@ -131,7 +149,8 @@
   function stopSpeech() { wantSpeech = false; if (rec) { try { rec.abort(); } catch { /* ignore */ } } rec = null; speechOn = false; }
   function feed() {
     if (hold || S.mode !== "voice" || counting) return;
-    const ev = follower.update(heard.concat(interim).slice(-16)); if (!ev) return;
+    const ev = follower.update(heard.concat(interim).slice(-16), { allowSkip: performance.now() >= skipLockUntil }); if (!ev) return;
+    if (ev.type === "advance") skipLockUntil = 0;
     const t = ev.to >= M.norm.length ? M.tokens.length : M.normTok[ev.to];
     setTok(t); target = centerY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true }); else if (ev.type === "skip") mark("skip-ahead", { auto: true });
@@ -251,7 +270,7 @@
   function setMode(m) {
     S.mode = m; save(); playing = false; hold = false;
     segOn("mode", m);
-    if (m === "voice") { follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); heard = []; interim = []; startSpeech(); } else stopSpeech();
+    if (m === "voice") { follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); heardReset(false); startSpeech(); } else stopSpeech();
     paint(curTok, true); snap(); updateHud();
   }
   function updateHud() {

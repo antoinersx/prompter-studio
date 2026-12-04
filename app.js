@@ -157,6 +157,7 @@
       if (!pw.document.getElementById("script")) { setTimeout(onReady, 50); return; }
       pw.__psReady = true;
       pw.document.addEventListener("keydown", onKey);
+      pw.document.addEventListener("wheel", onWheel, { passive: false });
       pw.addEventListener("resize", () => { measure(); retarget(true); });
       pw.addEventListener("pagehide", () => { stopSpeech(); updateSpeechPill(); });
       renderPrompter();
@@ -289,7 +290,7 @@
     i = clampTok(i);
     if (S.mode === "voice") {
       follower.setCursor(M.tokens[i] ? M.tokens[i].normStart : M.norm.length);
-      heardReset();
+      heardReset({ manual: true });
     }
     setCurTok(i);
     paintTo(i, true);
@@ -297,16 +298,44 @@
     if (S.mode === "manual") pos = target;
   }
 
+  function onWheel(e) {
+    e.preventDefault();
+    if (!M.tokens.length || !pw || pw.closed) return;
+    const scale = e.deltaMode === 1 ? S.fontSize * 1.3 : e.deltaMode === 2 ? pw.innerHeight : 1;
+    const maxPos = centerY(M.tokens.length);
+    const nextPos = Math.max(0, Math.min(maxPos, target + e.deltaY * scale));
+    const tok = tokAtY(nextPos);
+    if (S.mode === "voice") {
+      follower.setCursor(M.tokens[tok] ? M.tokens[tok].normStart : M.norm.length);
+      heardReset({ manual: true });
+    }
+    setCurTok(tok);
+    paintTo(tok, true);
+    target = pos = nextPos;
+  }
+
   // ---------------- voice follow (Chrome speech recognition) ----------------
   let rec = null, speechWanted = false, voiceHold = false, finalWords = [], interimWords = [], lastHeard = 0, speechState = "off", localFailed = false;
+  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLockUntil = 0;
 
-  function heardReset() { finalWords = []; interimWords = []; }
+  function heardReset(opts) {
+    finalWords = [];
+    interimWords = [];
+    for (const [idx, len] of recSeen) recCut.set(idx, len);
+    if (opts && opts.manual) {
+      const now = performance.now();
+      navIgnoreUntil = now + 700;
+      skipLockUntil = now + 3000;
+    }
+  }
 
   function startSpeech() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) { warn("speech", "Voice follow needs Google Chrome. This browser has no speech recognition, so use Manual scroll."); return; }
     speechWanted = true;
     if (rec) return;
+    recSeen.clear();
+    recCut.clear();
     const r = new SR();
     r.continuous = true; r.interimResults = true; r.maxAlternatives = 1; r.lang = S.lang;
     if (S.onDevice && !localFailed && "processLocally" in r) { try { r.processLocally = true; } catch { /* unsupported */ } }
@@ -342,27 +371,40 @@
   }
 
   function onSpeech(e) {
+    const now = performance.now();
+    const ignoring = now < navIgnoreUntil;
     const interim = [];
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const res = e.results[i];
       const text = res[0].transcript;
       const words = F.normalizePhrase(text);
+      recSeen.set(i, words.length);
       if (res.isFinal) {
-        finalWords.push(...words);
         if (recording && !paused && text.trim()) session.transcript.push({ t: +nowSec().toFixed(2), text: text.trim() });
-      } else interim.push(...words);
+        const cut = ignoring ? words.length : (recCut.get(i) || 0);
+        if (cut < words.length) finalWords.push(...words.slice(cut));
+        recSeen.delete(i);
+        recCut.delete(i);
+      } else if (ignoring) {
+        recCut.set(i, words.length);
+      } else {
+        const cut = recCut.get(i) || 0;
+        if (cut < words.length) interim.push(...words.slice(cut));
+      }
     }
     if (finalWords.length > 60) finalWords = finalWords.slice(-60);
     interimWords = interim;
-    lastHeard = performance.now();
-    feedHeard();
+    lastHeard = now;
+    if (!ignoring) feedHeard();
   }
 
   function feedHeard() {
     if (voiceHold || S.mode !== "voice" || countdownActive) return;
     const heard = finalWords.concat(interimWords).slice(-16);
-    const ev = follower.update(heard);
+    const allowSkip = performance.now() >= skipLockUntil;
+    const ev = follower.update(heard, { allowSkip });
     if (!ev) return;
+    if (ev.type === "advance") skipLockUntil = 0;
     setCurTok(tokForNorm(follower.cursor));
     target = centerY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true, jumpedBackWords: ev.from - ev.to });
@@ -766,30 +808,41 @@
     if (!window.MediaRecorder) { toast("This browser can't record. Use Google Chrome."); return; }
     if (!camStreamA) { toast("Camera A isn't open. Click “Allow cameras and mic” first."); return; }
     starting = true; setRecUI();
-    try { await beginTake(); } finally { starting = false; setRecUI(); }
+    try { await beginTake(); } finally { starting = false; startStep = ""; setRecUI(); }
+  }
+
+  // Each start step shows on the pill; the ones that can hang without the user's help give up after a few seconds.
+  let startStep = "";
+  function step(name, promise, ms) {
+    startStep = name; setRecUI();
+    if (!ms) return promise;
+    let timer;
+    return Promise.race([promise, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${name} took over ${ms / 1000} s`)), ms); })])
+      .finally(() => clearTimeout(timer));
   }
 
   async function beginTake() {
     // The screen picker first, while Chrome still counts the key press or click as a user gesture.
     let screen = null;
-    if (S.screen && !(screen = liveScreen()) && !(screen = await pickScreen())) return;
+    if (S.screen && !(screen = liveScreen()) && !(screen = await step("pick a screen", pickScreen()))) return;
     let dir = null;
     const d = new Date();
     const folderName = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}_${slug(S.takeName)}`;
     if (rootDir) {
-      if (await ensurePermission(rootDir)) {
+      if (await step("allow folder access", ensurePermission(rootDir))) {
         try { dir = await rootDir.getDirectoryHandle(folderName, { create: true }); }
         catch (err) { toast(`Couldn't create the take folder (${err.name}). Files will download instead.`); }
       } else toast("No permission to write to the recordings folder. Files will download instead.");
     }
-    const takePath = await helperPrepare(dir, folderName);
+    const takePath = await step("TakesHelper", helperPrepare(dir, folderName), 8000)
+      .catch(err => { setHelperState("off"); warn("helper", `No share link or screen context for this take: ${err.message}.`); return null; });
     const vMime = pickMime(VIDEO_MIMES), aMime = pickMime(AUDIO_MIMES);
     let mic = micStream && micStream.getAudioTracks()[0];
     let audioSync = null;
     warn("sync");
     if (mic) {
       try {
-        audioSync = await window.AudioSync.start(mic, CAM_LAG.test($("camA").selectedOptions[0]?.textContent || "") ? CAM_LINK_LAG_MS : 0);
+        audioSync = await step("audio sync", window.AudioSync.start(mic, CAM_LAG.test($("camA").selectedOptions[0]?.textContent || "") ? CAM_LINK_LAG_MS : 0), 5000);
         mic = audioSync.track;
       } catch (err) { warn("sync", `Audio sync correction is off for this take (${err.message || err.name}). Clap at the start and end.`); }
     }
@@ -986,7 +1039,7 @@
 
   function setRecUI() {
     $("statePill").className = "pill" + (recording ? " rec" : saving ? " saving" : "");
-    $("statePill").textContent = recording ? (paused ? "❚❚ PAUSED" : "● REC") : saving ? "SAVING…" : starting ? "STARTING…" : "READY";
+    $("statePill").textContent = recording ? (paused ? "❚❚ PAUSED" : "● REC") : saving ? "SAVING…" : starting ? `STARTING… ${startStep}` : "READY";
     $("recBtn").disabled = recording || saving || starting;
     $("pauseBtn").disabled = !recording;
     $("pauseBtn").textContent = paused ? "▶ Resume" : "❚❚ Pause";
@@ -1191,7 +1244,7 @@
       S, get M() { return M; }, get curTok() { return curTok; }, get recording() { return recording; }, get saving() { return saving; },
       get session() { return session; }, get follower() { return follower; }, get pw() { return pw; },
       get paused() { return paused; }, helper, pauseRecording, resumeRecording, pickScreen,
-      enableDevices, openPrompter, startRecording, formatNow, undoFormat, charsPerLine, stopRecording, setMode, retake, gotoTok, onKey,
+      enableDevices, openPrompter, startRecording, formatNow, undoFormat, charsPerLine, stopRecording, setMode, retake, gotoTok, onKey, onSpeech, onWheel,
       useOPFS: async () => { rootDir = await navigator.storage.getDirectory(); showFolder(); },
       hear: text => { finalWords.push(...F.normalizePhrase(text)); feedHeard(); },
       warnings: () => [...warnMap.values()],
@@ -1199,4 +1252,12 @@
   }
 
   init();
+})();
+
+// Framing grid over the camera previews (preview only; the recorded files are untouched). On by default.
+(() => {
+  const box = document.getElementById("guides"); if (!box) return;
+  const on = localStorage.getItem("ps.guides") !== "0";
+  box.checked = on; document.body.classList.toggle("guides", on);
+  box.addEventListener("change", () => { document.body.classList.toggle("guides", box.checked); localStorage.setItem("ps.guides", box.checked ? "1" : "0"); });
 })();

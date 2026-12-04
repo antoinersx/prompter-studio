@@ -183,8 +183,9 @@
      * Feed the most recent heard words (normalized, oldest first).
      * Returns null when the cursor holds, or {type, from, to, score}.
      */
-    update(heard) {
+    update(heard, opts) {
       if (!heard || !heard.length || !this.n) return null;
+      const allowSkip = !opts || opts.allowSkip !== false;
       const H = heard.slice(-this.o.tail - 1);
       const o = this.o;
       const last = this.cursor - 1;
@@ -210,7 +211,7 @@
             // one long chunk of continuous reading from the cursor (recognizer sent several words at once)
             type = "advance"; penalty = 0; ok = r.c >= 2 && s >= o.normalFarMin;
           } else if (delta > 4) {
-            type = "skip"; penalty = 1.0; ok = r.c >= 3 && s >= o.jumpMin;
+            type = "skip"; penalty = 1.0; ok = allowSkip && r.c >= 3 && s >= o.jumpMin;
           } else {
             type = "resay"; penalty = 1.0; ok = r.c >= 2 && s >= o.jumpMin;
           }
