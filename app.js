@@ -203,10 +203,22 @@
     const bar = $("briefBanner");
     if (!bar) return;
     const item = queueItems.find(x => x.id === activeQueueId);
-    if (!item || (!item.brief && !item.project)) { bar.classList.remove("show"); return; }
+    if (!item || (!item.brief && !item.project && !item.url)) { bar.classList.remove("show"); return; }
     $("briefProj").textContent = item.project || "SCRIPT";
+    const fmtEl = $("briefFmt");
+    if (fmtEl) {
+      fmtEl.textContent = (item.format || "").toUpperCase();
+      fmtEl.style.display = item.format ? "inline-block" : "none";
+    }
     $("briefTitle").textContent = item.title || "";
     $("briefBody").textContent = item.brief || "No director brief provided.";
+    const linkEl = $("briefLink");
+    if (linkEl) {
+      const safeUrl = /^https?:\/\//i.test(item.url || "") ? item.url : "";
+      linkEl.href = safeUrl || "#";
+      linkEl.textContent = safeUrl ? `↗ ${safeUrl}` : "";
+      linkEl.style.display = safeUrl ? "inline-block" : "none";
+    }
     $("briefDoneBtn").textContent = item.status === "done" ? "↺ Reopen" : "✓ Mark done";
     bar.classList.add("show");
   }
@@ -271,8 +283,14 @@
         badge.textContent = item.project;
         title.appendChild(badge);
       }
+      if (item.format) {
+        const fmt = document.createElement("span");
+        fmt.className = "qfmt";
+        fmt.textContent = item.format;
+        title.appendChild(fmt);
+      }
       const tspan = document.createElement("span");
-      tspan.textContent = item.title || item.id;
+      tspan.textContent = (item.priority === "high" ? "🔥 " : "") + (item.title || item.id);
       title.appendChild(tspan);
       meta.appendChild(title);
       if (item.brief) {

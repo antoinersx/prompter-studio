@@ -60,7 +60,10 @@ def parse_md_item(path: Path):
         "id": path.stem,
         "project": meta.get("project", ""),
         "title": meta.get("title", path.stem.replace("-", " ").replace("_", " ").strip()),
+        "format": meta.get("format", "").lower(),
+        "priority": meta.get("priority", "normal").lower(),
         "brief": meta.get("brief", ""),
+        "url": meta.get("url", ""),
         "source": meta.get("source", "file"),
         "status": meta.get("status", "pending"),
         "createdAt": meta.get("createdat", meta.get("created_at", mtime)),
@@ -79,25 +82,37 @@ def load_queue():
             if p.suffix == ".json":
                 d = json.loads(p.read_text(encoding="utf-8"))
                 mtime = datetime.datetime.fromtimestamp(p.stat().st_mtime, datetime.timezone.utc).isoformat()
-                items.append({
+                item = {
                     "id": str(d.get("id") or p.stem),
                     "project": str(d.get("project") or ""),
                     "title": str(d.get("title") or p.stem),
+                    "format": str(d.get("format") or "").lower(),
+                    "priority": str(d.get("priority") or "normal").lower(),
                     "brief": str(d.get("brief") or ""),
+                    "url": str(d.get("url") or ""),
                     "source": str(d.get("source") or ""),
                     "status": "done" if d.get("status") == "done" else "pending",
                     "createdAt": str(d.get("createdAt") or mtime),
                     "script": str(d.get("script") or ""),
-                })
+                }
+                for opt in ("thumbnailPath", "animationPath", "outputFolder"):
+                    if d.get(opt):
+                        item[opt] = str(d[opt])
+                items.append(item)
             elif p.suffix in (".md", ".txt"):
                 item = parse_md_item(p)
                 item.pop("_ext", None)
                 items.append(item)
         except Exception:
             continue
-    items.sort(key=lambda x: (0 if x["status"] == "pending" else 1, x["createdAt"]), reverse=False)
-    # Pending first (newest first), then done (newest first)
-    pending = sorted([x for x in items if x["status"] != "done"], key=lambda x: x["createdAt"], reverse=True)
+    prio_rank = {"high": 0, "normal": 1, "low": 2}
+    pending = sorted(
+        [x for x in items if x["status"] != "done"],
+        key=lambda x: (prio_rank.get(x.get("priority", "normal"), 1), x["createdAt"]),
+    )
+    # Within same priority, show newest first
+    pending.sort(key=lambda x: x["createdAt"], reverse=True)
+    pending.sort(key=lambda x: prio_rank.get(x.get("priority", "normal"), 1))
     done = sorted([x for x in items if x["status"] == "done"], key=lambda x: x["createdAt"], reverse=True)
     return pending + done
 
@@ -239,15 +254,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             title = str(data.get("title") or "Untitled take").strip()
             item_id = slugify(data.get("id") or f"{now.strftime('%Y-%m-%d_%H%M%S')}_{title}")
             item = {
+                "schemaVersion": 1,
                 "id": item_id,
                 "project": str(data.get("project") or "").strip(),
                 "title": title,
+                "format": str(data.get("format") or "").strip().lower(),
+                "priority": str(data.get("priority") or "normal").strip().lower(),
                 "brief": str(data.get("brief") or "").strip(),
+                "url": str(data.get("url") or "").strip(),
                 "source": str(data.get("source") or "").strip(),
                 "status": "done" if data.get("status") == "done" else "pending",
                 "createdAt": str(data.get("createdAt") or now.isoformat()),
                 "script": str(data.get("script")).strip(),
             }
+            for opt in ("thumbnailPath", "animationPath", "outputFolder"):
+                if data.get(opt):
+                    item[opt] = str(data[opt]).strip()
             (QUEUE_DIR / f"{item_id}.json").write_text(json.dumps(item, indent=2) + "\n", encoding="utf-8")
             return self.reply(200, {"ok": True, "item": item})
 
