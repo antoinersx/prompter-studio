@@ -22,7 +22,8 @@
   function makeFollower(m) {
     const sentStarts = [];
     for (const t of m.tokens) if (t.sent && t.normEnd > t.normStart) sentStarts.push(t.normStart);
-    return new F.Follower(m.norm, { sentStarts });
+    const sectionStarts = m.sections.map(x => m.tokens[x.tok] ? m.tokens[x.tok].normStart : m.norm.length);
+    return new F.Follower(m.norm, { sentStarts, sectionStarts });
   }
   let M = window.ScriptModel.parse(S.script, F), follower = makeFollower(M), curTok = 0, doneUpTo = 0;
   let tops = [], heights = [], pos = 0, target = 0, playing = false, hold = false, counting = false, lastTs = 0;

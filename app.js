@@ -61,7 +61,8 @@
   function makeFollower(model) {
     const sentStarts = [];
     for (const t of model.tokens) if (t.sent && t.normEnd > t.normStart) sentStarts.push(t.normStart);
-    return new F.Follower(model.norm, { sentStarts });
+    const sectionStarts = model.sections.map(x => model.tokens[x.tok] ? model.tokens[x.tok].normStart : model.norm.length);
+    return new F.Follower(model.norm, { sentStarts, sectionStarts });
   }
   let M = parseScript(S.script);
   let follower = makeFollower(M);

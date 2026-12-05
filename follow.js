@@ -131,10 +131,21 @@
       this.n = words.length;
       this.o = Object.assign({}, DEFAULTS, opts || {});
       this.sentStarts = opts && opts.sentStarts ? new Set(opts.sentStarts) : null;
+      // Section starts (normalized word indexes). Jumps (skip / re-say) never cross a section,
+      // so clips with near-identical text (batches of Looms, take A / take B) can't steal the
+      // cursor. Reading on from the end of a section still advances into the next one.
+      this.secStarts = (opts && opts.sectionStarts ? opts.sectionStarts : []).filter(i => i > 0).sort((a, b) => a - b);
       this.cursor = 0;   // index of the next script word to be read
     }
 
     setCursor(i) { this.cursor = Math.max(0, Math.min(this.n, i | 0)); }
+
+    /** [first, last] normalized word index of the section holding word i. */
+    sectionRange(i) {
+      let a = 0, b = this.n - 1;
+      for (const st of this.secStarts) { if (st <= i) a = st; else { b = st - 1; break; } }
+      return [a, b];
+    }
 
     // score how well heard words (ending at heard[h]) align with script ending at S[e]
     // Score how well the heard words ending at heard[h] line up with the script ending at S[e].
@@ -194,6 +205,7 @@
       const cands = [];
       const lo = Math.max(0, last - o.back);
       const hi = Math.min(this.n - 1, last + o.fwd);
+      const [secLo, secHi] = this.sectionRange(Math.max(0, last));
       for (let ao = 0; ao <= 1; ao++) {
         const h = H.length - 1 - ao;
         if (h < 0) break;
@@ -208,9 +220,11 @@
             type = "advance"; penalty = 0;
             ok = (r.c >= (delta <= 2 ? 1 : 2) && s >= (delta <= 2 ? o.normalMin : o.normalFarMin)) ||
                  (delta === 1 && s >= 2.2);   // small next word, backed by an in-sequence read
-          } else if (delta > 4 && r.lo <= last + 2) {
+          } else if (delta > 4 && r.lo <= last + 2 && e <= secHi) {
             // one long chunk of continuous reading from the cursor (recognizer sent several words at once)
             type = "advance"; penalty = 0; ok = r.c >= 2 && s >= o.normalFarMin;
+          } else if (e < secLo || e > secHi) {
+            continue;                    // no skip or re-say into another section
           } else if (delta > 4) {
             type = "skip"; penalty = 1.0; ok = allowSkip && r.c >= 3 && s >= o.jumpMin;
           } else {
