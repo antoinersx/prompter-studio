@@ -521,20 +521,21 @@
 
   // ---------------- voice follow (Chrome speech recognition) ----------------
   let rec = null, speechWanted = false, voiceHold = false, finalWords = [], interimWords = [], lastHeard = 0, speechState = "off", localFailed = false;
-  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLocked = false, waitingAtLine = false;
+  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLockUntil = 0;
   let speechStartTimer = null, speechUsePlainStart = false, lastSpeechBounce = 0;
+
+  function isWaitingAtLine() { return performance.now() < skipLockUntil; }
 
   function heardReset(opts) {
     finalWords = [];
     interimWords = [];
     for (const [idx, len] of recSeen) recCut.set(idx, len);
     if (opts && opts.manual) {
-      navIgnoreUntil = performance.now() + 700;
-      skipLocked = true;
-      waitingAtLine = true;
+      const now = performance.now();
+      navIgnoreUntil = now + 700;
+      skipLockUntil = now + 3000;
     } else {
-      skipLocked = false;
-      waitingAtLine = false;
+      skipLockUntil = 0;
     }
   }
 
@@ -628,11 +629,10 @@
   function feedHeard() {
     if (voiceHold || S.mode !== "voice" || countdownActive) return;
     const heard = finalWords.concat(interimWords).slice(-16);
-    const ev = follower.update(heard, { allowSkip: !skipLocked });
+    const allowSkip = performance.now() >= skipLockUntil;
+    const ev = follower.update(heard, { allowSkip });
     if (!ev) return;
-    if (ev.type === "advance") {
-      if (skipLocked || waitingAtLine) { skipLocked = false; waitingAtLine = false; updateSpeechPill(); }
-    }
+    if (ev.type === "advance" && skipLockUntil) { skipLockUntil = 0; updateSpeechPill(); }
     setCurTok(tokForNorm(follower.cursor));
     target = centerY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true, jumpedBackWords: ev.from - ev.to });
@@ -643,14 +643,15 @@
     const dot = $("speechDot");
     const heardRecently = performance.now() - lastHeard < 600;
     const on = speechState === "on";
+    const waiting = isWaitingAtLine();
     dot.className = "speechdot" + (on ? (heardRecently ? " heard" : " on") : "");
-    $("speechPill").lastChild.textContent = S.mode !== "voice" ? "voice off" : voiceHold ? "voice on hold" : waitingAtLine ? "waiting at line" : on ? "listening" : speechWanted ? "starting…" : "voice off";
+    $("speechPill").lastChild.textContent = S.mode !== "voice" ? "voice off" : voiceHold ? "voice on hold" : waiting ? "waiting at line" : on ? "listening" : speechWanted ? "starting…" : "voice off";
     const d = pd();
     if (d) {
       d.getElementById("dot").className = "dot" + (on ? (heardRecently ? " heard" : " on") : "");
       const st = d.getElementById("state");
-      st.textContent = S.mode === "voice" ? (voiceHold ? "VOICE · HOLD" : waitingAtLine ? "VOICE · WAITING AT LINE" : on ? "VOICE" : "VOICE · STARTING") : (playing ? "MANUAL" : "MANUAL · PAUSED");
-      st.className = voiceHold || waitingAtLine || (S.mode === "manual" && !playing) ? "hold" : "";
+      st.textContent = S.mode === "voice" ? (voiceHold ? "VOICE · HOLD" : waiting ? "VOICE · WAITING AT LINE" : on ? "VOICE" : "VOICE · STARTING") : (playing ? "MANUAL" : "MANUAL · PAUSED");
+      st.className = voiceHold || waiting || (S.mode === "manual" && !playing) ? "hold" : "";
     }
   }
 

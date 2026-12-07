@@ -109,12 +109,12 @@
 
   // ---------- voice follow ----------
   let rec = null, wantSpeech = false, heard = [], interim = [], lastHeard = 0, speechOn = false;
-  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLocked = false;
+  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLockUntil = 0;
   function heardReset(manual) {
     heard = []; interim = [];
     for (const [idx, len] of recSeen) recCut.set(idx, len);
-    if (manual) { navIgnoreUntil = performance.now() + 700; skipLocked = true; }
-    else skipLocked = false;
+    if (manual) { const t = performance.now(); navIgnoreUntil = t + 700; skipLockUntil = t + 3000; }
+    else skipLockUntil = 0;
   }
   function startSpeech() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -156,8 +156,8 @@
   function stopSpeech() { wantSpeech = false; if (rec) { try { rec.abort(); } catch { /* ignore */ } } rec = null; speechOn = false; }
   function feed() {
     if (hold || S.mode !== "voice" || counting) return;
-    const ev = follower.update(heard.concat(interim).slice(-16), { allowSkip: !skipLocked }); if (!ev) return;
-    if (ev.type === "advance") skipLocked = false;
+    const ev = follower.update(heard.concat(interim).slice(-16), { allowSkip: performance.now() >= skipLockUntil }); if (!ev) return;
+    if (ev.type === "advance") skipLockUntil = 0;
     const t = ev.to >= M.norm.length ? M.tokens.length : M.normTok[ev.to];
     setTok(t); target = centerY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true }); else if (ev.type === "skip") mark("skip-ahead", { auto: true });
