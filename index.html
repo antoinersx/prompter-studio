@@ -118,7 +118,7 @@
   <span class="pill" id="helperPill" title="TakesHelper: cursor, screen context, live upload and share link">HELPER OFF</span>
   <span class="grow"></span>
   <span class="pill" id="modePill">MANUAL</span>
-  <span class="pill" id="speechPill"><span class="speechdot" id="speechDot"></span>voice off</span>
+  <span class="pill" id="speechPill" style="cursor:pointer" title="Click to restart voice follow if Chrome speech stalls"><span class="speechdot" id="speechDot"></span>voice off</span>
 </header>
 
 <main>
@@ -261,6 +261,7 @@ Then click ✨ Format for prompter."></textarea>
         <button id="recBtn" class="danger">● Start recording</button>
         <button id="pauseBtn" disabled>❚❚ Pause</button>
         <button id="stopBtn" disabled>■ Stop and save</button>
+        <button id="cancelBtn" disabled title="Discard this take without saving or marking the script done">✕ Cancel take</button>
         <button id="repairBtn" title="Joins leftover .part files if Chrome or the Mac crashed mid-take">Repair a crashed take</button>
       </div>
       <div class="row" id="shareRow" hidden style="margin-top:10px">

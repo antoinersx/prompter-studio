@@ -522,6 +522,7 @@
   // ---------------- voice follow (Chrome speech recognition) ----------------
   let rec = null, speechWanted = false, voiceHold = false, finalWords = [], interimWords = [], lastHeard = 0, speechState = "off", localFailed = false;
   let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLocked = false, waitingAtLine = false;
+  let speechStartTimer = null, speechUsePlainStart = false, lastSpeechBounce = 0;
 
   function heardReset(opts) {
     finalWords = [];
@@ -544,10 +545,11 @@
     if (rec) return;
     recSeen.clear();
     recCut.clear();
+    clearTimeout(speechStartTimer);
     const r = new SR();
     r.continuous = true; r.interimResults = true; r.maxAlternatives = 1; r.lang = S.lang;
     if (S.onDevice && !localFailed && "processLocally" in r) { try { r.processLocally = true; } catch { /* unsupported */ } }
-    r.onstart = () => { speechState = "on"; warn("speech"); updateSpeechPill(); };
+    r.onstart = () => { clearTimeout(speechStartTimer); speechState = "on"; warn("speech"); updateSpeechPill(); };
     r.onresult = onSpeech;
     r.onerror = e => {
       if (e.error === "no-speech" || e.error === "aborted") return;
@@ -563,19 +565,36 @@
       warn("speech", msg);
     };
     r.onend = () => {
+      clearTimeout(speechStartTimer);
       rec = null; speechState = "off"; updateSpeechPill();
       if (speechWanted && pw && !pw.closed && S.mode === "voice") setTimeout(() => { if (speechWanted && !rec) startSpeech(); }, 250);
     };
     rec = r;
-    const track = micStream && micStream.getAudioTracks()[0];
+    const track = !speechUsePlainStart && micStream && micStream.getAudioTracks()[0];
     try { if (track) r.start(track.clone()); else r.start(); }
-    catch { try { r.start(); } catch { /* already started */ } }
+    catch { speechUsePlainStart = true; try { r.start(); } catch { /* already started */ } }
+    speechStartTimer = setTimeout(() => {
+      if (rec === r && speechState !== "on" && speechWanted) {
+        speechUsePlainStart = true;
+        try { r.abort(); } catch { /* ignore */ }
+      }
+    }, 3000);
   }
 
   function stopSpeech() {
+    clearTimeout(speechStartTimer);
     speechWanted = false;
     if (rec) { try { rec.abort(); } catch { /* ignore */ } }
     rec = null; speechState = "off"; updateSpeechPill();
+  }
+
+  function restartSpeech(reason) {
+    if (S.mode !== "voice") return;
+    lastSpeechBounce = performance.now();
+    speechUsePlainStart = true;
+    stopSpeech();
+    if (pw && !pw.closed) startSpeech();
+    if (reason) toast(reason, 4000);
   }
 
   function onSpeech(e) {
@@ -733,12 +752,32 @@
     } catch { analyser = null; }
   }
   const meterBuf = new Float32Array(1024);
-  function meterTick() {
+  let lastMeterTs = 0, speechStallMs = 0;
+  function meterTick(ts) {
+    const dt = lastMeterTs ? Math.min(100, ts - lastMeterTs) : 0;
+    lastMeterTs = ts;
     if (analyser) {
       analyser.getFloatTimeDomainData(meterBuf);
       let sum = 0; for (let i = 0; i < meterBuf.length; i++) sum += meterBuf[i] * meterBuf[i];
       const db = 20 * Math.log10(Math.sqrt(sum / meterBuf.length) + 1e-8);
       $("meter").style.width = Math.max(0, Math.min(100, (db + 60) / 60 * 100)) + "%";
+      // Watchdog: if the mic hears active speaking for >4.5s with zero SpeechRecognition results, bounce Chrome speech.
+      const now = performance.now();
+      if (S.mode === "voice" && !voiceHold && !countdownActive && pw && !pw.closed && speechState === "on") {
+        if (now - lastHeard < 3000) {
+          speechStallMs = 0;
+        } else if (db > -34) {
+          speechStallMs += dt;
+          if (speechStallMs > 4500 && now - lastSpeechBounce > 10000) {
+            speechStallMs = 0;
+            restartSpeech("Voice follow stalled — restarted automatically.");
+          }
+        } else if (db < -42) {
+          speechStallMs = Math.max(0, speechStallMs - dt * 0.5);
+        }
+      } else {
+        speechStallMs = 0;
+      }
     }
     requestAnimationFrame(meterTick);
   }
@@ -1230,6 +1269,53 @@
     playing = false; updateSpeechPill();
   }
 
+  let cancelArmedAt = 0, cancelArmTimer = null;
+  function resetCancelArm() {
+    cancelArmedAt = 0;
+    clearTimeout(cancelArmTimer);
+    cancelArmTimer = null;
+    if ($("cancelBtn")) $("cancelBtn").textContent = "✕ Cancel take";
+  }
+
+  async function cancelRecording() {
+    if (!recording) return;
+    const now = performance.now();
+    if (now - cancelArmedAt > 3000) {
+      cancelArmedAt = now;
+      $("cancelBtn").textContent = "✕ Confirm cancel";
+      toast("Click Cancel again within 3 seconds to discard this take (nothing saved).", 3500);
+      clearTimeout(cancelArmTimer);
+      cancelArmTimer = setTimeout(resetCancelArm, 3100);
+      return;
+    }
+    resetCancelArm();
+    const s = session;
+    recording = false; paused = false; saving = true; setRecUI();
+    const tracks = Object.values(s.tracks);
+    for (const t of tracks) { try { if (t.mr.state !== "inactive") t.mr.stop(); } catch { /* ignore */ } }
+    await Promise.all(tracks.map(t => Promise.race([t.done, new Promise(r => setTimeout(r, 3000))])));
+    for (const t of tracks) t.mr.stream.getAudioTracks().forEach(tr => tr.stop());
+    if (s.audioSync) s.audioSync.stop();
+    if (rootDir && s.folderName) {
+      try { await rootDir.removeEntry(s.folderName, { recursive: true }); } catch { /* folder may not exist */ }
+    }
+    if (s.takePath && helper.take === s.takePath) {
+      helperCall({ cmd: "stop", cancelled: true, at: epochMs(performance.now()) })
+        .catch(() => {})
+        .finally(() => setHelperState("ready"));
+    }
+    session = null;
+    saving = false; playing = false; voiceHold = false;
+    curTok = 0;
+    follower.setCursor(0);
+    heardReset();
+    paintTo(0, true);
+    retarget(true);
+    setRecUI();
+    updateSpeechPill();
+    toast("✕ Take cancelled — nothing saved. Ready to record again.", 6000);
+  }
+
   async function repairTake() {
     if (!window.showDirectoryPicker) return;
     let dir;
@@ -1257,6 +1343,10 @@
     $("pauseBtn").disabled = !recording;
     $("pauseBtn").textContent = paused ? "▶ Resume" : "❚❚ Pause";
     $("stopBtn").disabled = !recording;
+    if ($("cancelBtn")) {
+      $("cancelBtn").disabled = !recording;
+      if (!recording) resetCancelArm();
+    }
     const d = pd(); if (d) d.getElementById("hud").classList.toggle("recording", recording && !paused);
   }
 
@@ -1436,6 +1526,8 @@
     $("takeName").value = S.takeName; $("takeName").oninput = e => { S.takeName = e.target.value; save(); };
     $("recBtn").onclick = startRecording;
     $("stopBtn").onclick = stopRecording;
+    $("cancelBtn").onclick = cancelRecording;
+    $("speechPill").onclick = () => restartSpeech("Restarted voice follow.");
     $("pauseBtn").onclick = () => (paused ? resumeRecording() : pauseRecording());
     $("screenOn").checked = S.screen; $("screenOn").onchange = e => { S.screen = e.target.checked; save(); showScreen(); };
     $("pickScreen").onclick = async () => { if (recording) { toast("Stop recording before changing the screen."); return; } if (await pickScreen()) { S.screen = $("screenOn").checked = true; save(); showScreen(); } };
