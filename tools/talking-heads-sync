@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Sync the StalkChain talking-heads repo with Prompter Studio.
+
+  pull  New scripts (scripts/YYYY-MM-DD.json with status "new") go into the
+        Prompter Studio queue as one take: "StalkChain lines · YYYY-MM-DD".
+  push  Finished takes with that title go back as a GitHub release
+        takes-YYYY-MM-DD (camA, mic, markers, session, transcript), plus
+        takes/YYYY-MM-DD.md, and the script files are set to status: recorded.
+
+  talking-heads-sync              pull then push (what launchd runs)
+  talking-heads-sync pull|push
+  talking-heads-sync push --take <take folder> --date YYYY-MM-DD   (old takes)
+  talking-heads-sync push --dry-run
+
+State lives in ~/.prompter-studio/talking-heads-state.json so nothing is
+queued or delivered twice. The line text is never changed, only laid out.
+"""
+import argparse, base64, glob, json, os, re, subprocess, sys, tempfile, datetime
+
+REPO = "irfaanui/stalkchain-talking-heads"
+TITLE_PREFIX = "StalkChain lines · "
+TAKES_DIR = os.path.expanduser("~/Movies/Takes")
+STATE_FILE = os.path.expanduser("~/.prompter-studio/talking-heads-state.json")
+ENQUEUE = os.path.expanduser("~/.local/bin/prompter-enqueue")
+UPLOAD_FILES = ["camA.mp4", "camB.mp4", "mic.m4a", "markers.json", "session.json", "transcript.json"]
+NUM = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+       "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+       "nineteen", "twenty"]
+os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
+
+
+def log(*a):
+    print(datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), *a, flush=True)
+
+
+def gh(*args, input=None, check=True):
+    r = subprocess.run(["gh", *args], input=input, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:3])}: {r.stderr.strip()}")
+    return r
+
+
+def load_state():
+    try:
+        return json.load(open(STATE_FILE))
+    except Exception:
+        return {"enqueued": {}, "delivered": {}}
+
+
+def save_state(s):
+    json.dump(s, open(STATE_FILE, "w"), indent=1)
+
+
+def get_file(path):
+    r = gh("api", f"repos/{REPO}/contents/{path}", check=False)
+    if r.returncode != 0:
+        return None, None
+    d = json.loads(r.stdout)
+    return base64.b64decode(d["content"]).decode(), d["sha"]
+
+
+def put_file(path, text, sha, message):
+    body = {"message": message, "content": base64.b64encode(text.encode()).decode()}
+    if sha:
+        body["sha"] = sha
+    gh("api", "-X", "PUT", f"repos/{REPO}/contents/{path}", "--input", "-", input=json.dumps(body))
+
+
+# ---------- pull ----------
+
+def layout(text):
+    """Break one line into short teleprompter phrases without changing a word."""
+    out = []
+    for sent in re.split(r"(?<=[.!?])\s+", text.strip()):
+        for part in re.split(r"(?<=,)\s+", sent):
+            words = part.split()
+            while len(words) > 7:
+                cut = 5 if len(words) - 5 >= 3 else len(words) - 3
+                out.append(" ".join(words[:cut]))
+                words = words[cut:]
+            if words:
+                out.append(" ".join(words))
+        out.append("")
+    return "\n".join(out).strip()
+
+
+def build_script(day):
+    blocks = []
+    for v in day["videos"]:
+        title = (v.get("title") or "").strip()
+        kind = (v.get("kind") or "").strip()
+        about = (v.get("about") or "").strip()
+        lines = v.get("lines") or []
+        total = len(lines)
+        for idx, ln in enumerate(lines, 1):
+            n = ln["n"]
+            spoken = f"Line {NUM[n]}." if n < len(NUM) else f"Line {n}."
+            parts = []
+            if idx == 1:
+                hdr = f"# {n}. {v['name']}" + (f" — {title}" if title else "")
+                parts.append(hdr)
+                if about:
+                    prefix = f"{kind.upper()}: " if kind else "ABOUT: "
+                    clean_about = about.replace("[", "(").replace("]", ")")
+                    parts.append(f"[{prefix}{clean_about}]")
+            else:
+                parts.append(f"# {n}. {v['name']} ({idx}/{total})")
+            parts.append(f"[PAUSE 2 S · SAY \"{spoken.upper()}\"]")
+            parts.append(spoken)
+            parts.append(layout(ln["text"]))
+            parts.append("[PAUSE 2 S]")
+            blocks.append("\n\n".join(parts))
+    return "\n\n".join(blocks) + "\n"
+
+
+def pull(state, dry):
+    r = gh("api", f"repos/{REPO}/contents/scripts")
+    for f in sorted(json.loads(r.stdout), key=lambda x: x["name"]):
+        m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\.json", f["name"])
+        if not m:
+            continue
+        date = m.group(1)
+        if date in state["enqueued"]:
+            continue
+        text, _ = get_file(f"scripts/{f['name']}")
+        day = json.loads(text)
+        if day.get("status") != "new":
+            continue
+        script = build_script(day)
+        vid_lines = []
+        for v in day["videos"]:
+            t = f" — {v['title']}" if v.get("title") else ""
+            a = f": {v['about']}" if v.get("about") else ""
+            vid_lines.append(f"• {v['name']}{t}{a}")
+        brief = (day.get("note", "") + "\n\n" + "\n".join(vid_lines)).strip()
+        title = TITLE_PREFIX + date
+        if dry:
+            log(f"[dry-run] would enqueue {title}\n{script}")
+            continue
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as t:
+            t.write(script)
+        subprocess.run([ENQUEUE, "--project", "StalkChain", "--title", title, "--format", "pickup",
+                        "--priority", "high", "--brief", brief,
+                        "--url", f"https://github.com/{REPO}/blob/main/scripts/{date}.md",
+                        "--source", "talking-heads-sync", "--script-file", t.name], check=True,
+                       capture_output=True, text=True)
+        os.unlink(t.name)
+        state["enqueued"][date] = datetime.datetime.now().isoformat(timespec="seconds")
+        save_state(state)
+        log(f"queued {title}")
+
+
+# ---------- push ----------
+
+def take_date(folder):
+    try:
+        s = json.load(open(os.path.join(folder, "session.json")))
+    except Exception:
+        return None
+    m = re.search(r"StalkChain lines · (\d{4}-\d{2}-\d{2})", s.get("title") or s.get("take") or "")
+    return m.group(1) if m else None
+
+
+def take_ready(folder):
+    try:
+        st = json.load(open(os.path.join(folder, "status.json")))
+    except Exception:
+        return False
+    return st.get("state") == "ready" and os.path.exists(os.path.join(folder, "transcript.json"))
+
+
+def notes_from_markers(folder):
+    p = os.path.join(folder, "markers.txt")
+    if not os.path.exists(p):
+        return []
+    rows = []
+    for line in open(p):
+        m = re.match(r"(\S+)\s+(RETAKE|RE-SAY|SKIP\w*)\s+(.*)", line.strip())
+        if m:
+            rows.append(f"- {m.group(1)[:8]} {m.group(2).lower()}: {m.group(3)}")
+    return rows
+
+
+def deliver(folder, date, state, dry):
+    tag = f"takes-{date}"
+    files = [os.path.join(folder, f) for f in UPLOAD_FILES if os.path.exists(os.path.join(folder, f))]
+    session = json.load(open(os.path.join(folder, "session.json")))
+    dur = session.get("durationSec") or 0
+    recorded = (session.get("started") or "")[:10]
+    if dry:
+        log(f"[dry-run] would release {tag} from {os.path.basename(folder)}: {[os.path.basename(f) for f in files]}")
+        return
+    exists = gh("release", "view", tag, "-R", REPO, check=False).returncode == 0
+    if not exists:
+        gh("release", "create", tag, "-R", REPO, "--title", f"Takes for scripts/{date}",
+           "--notes", f"Recorded {recorded}, {int(dur // 60)} min {int(dur % 60)} s. Take folder: {os.path.basename(folder)}")
+    gh("release", "upload", tag, *files, "-R", REPO, "--clobber")
+    url = json.loads(gh("release", "view", tag, "-R", REPO, "--json", "url").stdout)["url"]
+
+    notes = notes_from_markers(folder)
+    share_lines = []
+    share_p = os.path.join(folder, "share.txt")
+    if os.path.exists(share_p):
+        share_lines = [l.strip() for l in open(share_p) if l.strip()]
+    share_md = f"Takes link: {share_lines[0]}\n\n" if share_lines else ""
+    md = (f"# Takes for scripts/{date}\n\nRecorded {recorded}, {int(dur // 60)} min {int(dur % 60)} s.\n\n"
+          f"{share_md}"
+          f"Release: {url}\n\nFiles: {', '.join(os.path.basename(f) for f in files)}\n\n"
+          "## Notes\n\nEach line is one `#` section in markers.json. Markers from the recording "
+          "(use the last take of each line):\n\n" + ("\n".join(notes) if notes else "- none") + "\n")
+    _, sha = get_file(f"takes/{date}.md")
+    put_file(f"takes/{date}.md", md, sha, f"Takes for {date}: release link and notes")
+
+    for ext in ("md", "json"):
+        text, sha = get_file(f"scripts/{date}.{ext}")
+        if text is None:
+            continue
+        if ext == "json":
+            new = re.sub(r'("status"\s*:\s*)"new"', r'\1"recorded"', text, count=1)
+        else:
+            new = re.sub(r"^status: new$", "status: recorded", text, count=1, flags=re.M)
+        if new != text:
+            put_file(f"scripts/{date}.{ext}", new, sha, f"Mark {date} as recorded")
+
+    state["delivered"][date] = {"take": os.path.basename(folder), "release": url,
+                                "at": datetime.datetime.now().isoformat(timespec="seconds")}
+    save_state(state)
+    log(f"delivered {tag}: {url}")
+
+
+def push(state, dry, take=None, date=None):
+    if take:
+        deliver(os.path.abspath(os.path.expanduser(take)), date, state, dry)
+        return
+    for folder in sorted(glob.glob(os.path.join(TAKES_DIR, "*"))):
+        d = take_date(folder)
+        if not d or d in state["delivered"] or not take_ready(folder):
+            continue
+        deliver(folder, d, state, dry)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", nargs="?", default="all", choices=["all", "pull", "push"])
+    ap.add_argument("--take")
+    ap.add_argument("--date")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    if a.take and not a.date:
+        sys.exit("--take needs --date YYYY-MM-DD (the script file's date)")
+    state = load_state()
+    if a.cmd in ("all", "pull"):
+        pull(state, a.dry_run)
+    if a.cmd in ("all", "push"):
+        push(state, a.dry_run, a.take, a.date)
+
+
+if __name__ == "__main__":
+    main()
