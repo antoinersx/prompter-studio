@@ -315,9 +315,9 @@
     renderBrief();
   }
 
-  async function loadQueue() {
+  async function loadQueue(syncRemote) {
     try {
-      const r = await fetch("/api/queue");
+      const r = await fetch(syncRemote ? "/api/queue?sync=1" : "/api/queue");
       if (!r.ok) return;
       const j = await r.json();
       queueItems = Array.isArray(j.items) ? j.items : [];
@@ -1267,6 +1267,11 @@
       const q = queueItems.find(x => x.id === activeQueueId);
       if (q && q.status !== "done") setQueueStatus(q.id, "done");
     }
+    fetch("/api/takes/on-saved", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder: s.folderName || "", title: S.takeName || "" }),
+    }).catch(() => {});
     playing = false; updateSpeechPill();
   }
 
@@ -1492,7 +1497,7 @@
     $("formatBtn").onclick = formatNow;
     $("formatAiBtn").onclick = formatWithClaude;
     $("undoFormat").onclick = undoFormat;
-    $("queueRefresh").onclick = loadQueue;
+    $("queueRefresh").onclick = () => loadQueue(true);
     $("queueShowDone").onchange = e => { queueShowDone = e.target.checked; renderQueue(); };
     $("briefDoneBtn").onclick = () => {
       const item = queueItems.find(x => x.id === activeQueueId);

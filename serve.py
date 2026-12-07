@@ -18,7 +18,7 @@ POST /api/format-ai
 
 All API endpoints only answer same-origin / local script requests on localhost.
 """
-import datetime, http.server, json, os, re, shutil, subprocess, sys
+import datetime, http.server, json, os, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
@@ -26,6 +26,32 @@ ROOT = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get("TAKES_CONFIG_DIR", "~/.config/takes")).expanduser() / "helper.json"
 HELPER_APP = Path("~/Applications/TakesHelper.app").expanduser()
 QUEUE_DIR = Path(os.environ.get("PROMPTER_QUEUE_DIR", "~/.prompter-studio/queue")).expanduser()
+SYNC_BIN = Path("~/.prompter-studio/bin/talking-heads-sync").expanduser()
+SYNC_LOG = Path("~/.prompter-studio/talking-heads-sync.log").expanduser()
+TAKES_ROOT = Path("~/Movies/Takes").expanduser()
+
+
+def run_sync_push_async(folder_name: str = ""):
+    if not SYNC_BIN.is_file() or not os.access(SYNC_BIN, os.X_OK):
+        return
+    def worker():
+        # Wait briefly for TakesHelper to finish writing status.json / share.txt (if running)
+        if folder_name and "/" not in folder_name:
+            st = TAKES_ROOT / folder_name / "status.json"
+            for _ in range(45):
+                try:
+                    if st.is_file() and json.loads(st.read_text()).get("state") == "ready":
+                        break
+                except Exception:
+                    pass
+                time.sleep(1)
+        try:
+            SYNC_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with open(SYNC_LOG, "a", encoding="utf-8") as logf:
+                subprocess.run([str(SYNC_BIN), "push"], stdout=logf, stderr=logf, timeout=180, check=False)
+        except Exception:
+            pass
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def find_claude():
@@ -213,6 +239,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if url.path == "/api/queue":
             if not self.local_same_origin():
                 return self.reply(403, {"error": "forbidden"})
+            q = {k: v[0] for k, v in parse_qs(url.query).items()}
+            if q.get("sync") == "1" and SYNC_BIN.is_file() and os.access(SYNC_BIN, os.X_OK):
+                try:
+                    subprocess.run([str(SYNC_BIN), "pull"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, check=False)
+                except Exception:
+                    pass
             return self.reply(200, {"queueDir": str(QUEUE_DIR), "items": load_queue()})
         if url.path != "/api/takes/locate":
             return super().do_GET()
@@ -244,6 +276,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.reply(404, {"error": f"{HELPER_APP} not found"})
             subprocess.run(["open", "-g", str(HELPER_APP)], check=False)
             return self.reply(200, {"ok": True})
+
+        if path == "/api/takes/on-saved":
+            data = self.read_json() or {}
+            folder = str(data.get("folder") or "").strip() if isinstance(data, dict) else ""
+            run_sync_push_async(folder)
+            return self.reply(200, {"ok": True, "triggered": True})
 
         if path == "/api/queue":
             data = self.read_json()
