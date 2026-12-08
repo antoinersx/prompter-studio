@@ -221,11 +221,17 @@
             type = "advance"; penalty = 0;
             ok = (r.c >= (delta <= 2 ? 1 : 2) && s >= (delta <= 2 ? o.normalMin : o.normalFarMin)) ||
                  (delta === 1 && s >= 2.2);   // small next word, backed by an in-sequence read
-          } else if (delta > 4 && r.lo <= last + 2 && e <= secHi) {
-            // one long chunk of continuous reading from the cursor (recognizer sent several words at once)
+          } else if (delta > 4 && r.lo <= last + 2) {
+            // one long chunk of continuous reading from the cursor (even across a # section boundary)
             type = "advance"; penalty = 0; ok = r.c >= 2 && s >= o.normalFarMin;
-          } else if (e < secLo || e > secHi) {
-            continue;                    // no skip or re-say into another section
+          } else if (e < secLo) {
+            continue;                    // no re-say jumping back into an earlier section
+          } else if (e > secHi) {
+            // Allow crossing forward into the next section when near the end of this section
+            // or reading from the start of the next section (prevents freezing at # headers).
+            const nearEnd = (secHi - last) <= 15 || r.lo <= secHi + 4;
+            const nearAvoid = avoidNorm >= 0 && Math.abs(e - avoidNorm) <= 8;
+            type = "skip"; penalty = 1.0; ok = allowSkip && nearEnd && !nearAvoid && r.c >= 3 && s >= o.jumpMin;
           } else if (delta > 4) {
             const nearAvoid = avoidNorm >= 0 && Math.abs(e - avoidNorm) <= 8;
             type = "skip"; penalty = 1.0; ok = allowSkip && !nearAvoid && r.c >= 3 && s >= o.jumpMin;
