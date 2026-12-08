@@ -226,6 +226,7 @@ Then click ✨ Format for prompter."></textarea>
         <div class="seg" id="modeSeg"><button data-mode="voice">Voice follow</button><button data-mode="manual">Manual scroll</button></div>
         <button id="openPrompter" class="primary">Open prompter window</button>
         <button id="placePrompter" title="Uses Chrome's window placement permission to put the prompter on the smallest screen">Put on prompter screen</button>
+        <button id="mirrorCheckBtn" title="Show mirrored Camera A + center guide on the prompter (key C)">🪞 Mirror check</button>
       </div>
       <div class="grid2">
         <div><label>Text size <span id="fontVal"></span></label><input type="range" id="fontSize" min="28" max="120" value="60"></div>
@@ -235,6 +236,7 @@ Then click ✨ Format for prompter."></textarea>
       </div>
       <div class="row" style="margin-top:10px">
         <label class="check"><input type="checkbox" id="mirror"> Mirror text</label>
+        <label class="check" title="Shows mirrored Camera A + center guide on the prompter when you click Start so you can check hair & framing before 3-2-1"><input type="checkbox" id="mirrorCheckOn"> Mirror check before start</label>
         <div><label>Speech language</label><select id="lang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr-FR">Français</option></select></div>
         <label class="check" title="Chrome's on-device speech, when your Chrome version has it. Falls back to Chrome's online speech if not."><input type="checkbox" id="onDevice"> On-device speech</label>
       </div>
@@ -284,6 +286,7 @@ Then click ✨ Format for prompter."></textarea>
         <kbd>V</kbd><span>Switch voice follow / manual</span>
         <kbd>[ / ]</kbd><span>Text smaller / bigger</span>
         <kbd>M</kbd><span>Mirror text</span>
+        <kbd>C</kbd><span>Mirror camera framing check on prompter</span>
         <kbd>F</kbd><span>Full screen (press it inside the prompter window)</span>
         <kbd>Shift+Enter</kbd><span>Start recording · press twice within 2 s to stop</span>
       </div>

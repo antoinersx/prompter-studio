@@ -12,7 +12,7 @@
   // ---------------- settings (remembered in this browser) ----------------
   const DEF = {
     script: "", wpm: 150, camA: "", camB: "", mic: "", res: "1920x1080", fps: "30", bitrate: 16,
-    fontSize: 60, textWidth: 88, readLine: 33, speed: 70, mirror: false, lang: "en-US",
+    fontSize: 60, textWidth: 88, readLine: 33, speed: 70, mirror: false, mirrorCheck: true, lang: "en-US",
     onDevice: false, mode: "voice", takeName: "", spell: true, screen: false, helper: true,
   };
   const S = (() => { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem("ps.settings") || "{}")); } catch { return { ...DEF }; } })();
@@ -340,6 +340,11 @@
       pw.__psReady = true;
       pw.document.addEventListener("keydown", onKey);
       pw.document.addEventListener("wheel", onWheel, { passive: false });
+      const mc = pw.document.getElementById("mirrorCheck");
+      if (mc) mc.addEventListener("click", () => {
+        if (mirrorCheckResolve) finishMirrorCheck(true);
+        else showMirrorCheck(false);
+      });
       pw.addEventListener("resize", () => { measure(); retarget(true); });
       pw.addEventListener("pagehide", () => { stopSpeech(); updateSpeechPill(); });
       renderPrompter();
@@ -417,6 +422,21 @@
     return tops[i] + heights[i] / 2;
   }
 
+  // Smooth sub-line target: glides continuously across the words on a visual line instead of snapping 1 full line at a time.
+  function smoothTargetY(i) {
+    if (!M.tokens.length || !tops.length) return 0;
+    if (i >= M.tokens.length) return centerY(M.tokens.length);
+    const y0 = centerY(i);
+    const rowTop = tops[i];
+    let lo = i, hi = i;
+    while (lo > 0 && tops[lo - 1] === rowTop) lo--;
+    while (hi + 1 < M.tokens.length && tops[hi + 1] === rowTop) hi++;
+    const nextY = hi + 1 < M.tokens.length ? centerY(hi + 1) : y0;
+    const count = hi - lo + 1;
+    const frac = count > 1 ? (i - lo) / count : 0;
+    return y0 + (nextY - y0) * frac;
+  }
+
   // first token of the line sitting on the reading line
   function tokAtY(y) {
     if (!M.tokens.length) return 0;
@@ -445,9 +465,10 @@
     curTok = i; paintTo(i, false);
   }
 
+  let scrollVel = 0;
   function retarget(snap) {
-    target = centerY(curTok);
-    if (snap || S.mode === "manual") pos = target;
+    target = S.mode === "voice" ? smoothTargetY(curTok) : centerY(curTok);
+    if (snap || S.mode === "manual") { pos = target; scrollVel = 0; }
   }
 
   function loop(ts) {
@@ -460,12 +481,18 @@
       const maxPos = centerY(M.tokens.length);
       if (pos > maxPos) { pos = maxPos; playing = false; }
       if (pos < 0) pos = 0;
+      scrollVel = 0;
       setCurTok(tokAtY(pos));
-    } else {
-      const rate = performance.now() < manualGlideUntil ? 18 : 7;
-      pos += (target - pos) * Math.min(1, dt * rate);
+    } else if (dt > 0) {
+      // Exact critically damped spring: C1-smooth velocity, zero overshoot, snappier on manual jumps.
+      const w = performance.now() < manualGlideUntil ? 16 : 5.5;
+      const diff = pos - target;
+      const exp = Math.exp(-w * dt);
+      const nextPos = target + (diff + (scrollVel + w * diff) * dt) * exp;
+      scrollVel = (scrollVel - (scrollVel + w * diff) * w * dt) * exp;
+      pos = nextPos;
     }
-    d.getElementById("script").style.transform = `translate3d(0, ${(readY - pos).toFixed(1)}px, 0)`;
+    d.getElementById("script").style.transform = `translate3d(0, ${(readY - pos).toFixed(2)}px, 0)`;
     pw.requestAnimationFrame(loop);
   }
 
@@ -515,6 +542,7 @@
     setCurTok(tok);
     paintTo(tok, true);
     target = pos = nextPos;
+    scrollVel = 0;
     if (e.deltaY < 0) scheduleScrollBackRetake(prev, tok);
     updateSpeechPill();
   }
@@ -634,7 +662,7 @@
     if (!ev) return;
     if (ev.type === "advance" && skipLockUntil) { skipLockUntil = 0; updateSpeechPill(); }
     setCurTok(tokForNorm(follower.cursor));
-    target = centerY(curTok);
+    target = smoothTargetY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true, jumpedBackWords: ev.from - ev.to });
     else if (ev.type === "skip") mark("skip-ahead", { auto: true, skippedWords: ev.to - ev.from });
   }
@@ -1052,10 +1080,60 @@
     checkRootFolder();
   }
 
+  // ---------------- mirrored camera framing check on prompter ----------------
+  let mirrorCheckActive = false, mirrorCheckResolve = null;
+
+  function showMirrorCheck(mode) {
+    const d = pd();
+    if (!d) {
+      if (mode) toast("Open the prompter window first to use Mirror check.");
+      return false;
+    }
+    const el = d.getElementById("mirrorCheck");
+    const vid = d.getElementById("mirrorCam");
+    const hint = d.getElementById("mirrorHint");
+    if (!el || !vid) return false;
+    if (mode) {
+      if (!camStreamA) { toast("Camera A isn't open. Click “Allow cameras and mic” first."); return false; }
+      vid.srcObject = camStreamA;
+      vid.play().catch(() => {});
+      hint.textContent = mode === "prestart"
+        ? "Check hair & center on yellow line · Space / Enter / click to start · Esc to cancel"
+        : "Mirror framing check · Press C or Esc (or click) to close";
+      el.classList.add("show");
+      mirrorCheckActive = true;
+      return true;
+    }
+    el.classList.remove("show");
+    vid.srcObject = null;
+    mirrorCheckActive = false;
+    return false;
+  }
+
+  function finishMirrorCheck(proceed) {
+    const res = mirrorCheckResolve;
+    mirrorCheckResolve = null;
+    showMirrorCheck(false);
+    if (res) res(proceed);
+  }
+
+  function waitForMirrorCheck() {
+    if (!showMirrorCheck("prestart")) return Promise.resolve(true);
+    toast("Mirror check on prompter: check hair & centering, then press Space / Enter (or click Start again).", 8000);
+    return new Promise(res => { mirrorCheckResolve = res; });
+  }
+
   async function startRecording() {
+    if (mirrorCheckResolve) { finishMirrorCheck(true); return; }
     if (recording || saving || starting) return;
     if (!window.MediaRecorder) { toast("This browser can't record. Use Google Chrome."); return; }
     if (!camStreamA) { toast("Camera A isn't open. Click “Allow cameras and mic” first."); return; }
+    if (!TEST && S.mirrorCheck && pw && !pw.closed) {
+      const ok = await waitForMirrorCheck();
+      if (!ok) { toast("Recording cancelled during mirror check.", 3000); return; }
+    } else if (mirrorCheckActive) {
+      showMirrorCheck(false);
+    }
     starting = true; setRecUI();
     try { await beginTake(); } finally { starting = false; startStep = ""; setRecUI(); }
   }
@@ -1413,6 +1491,12 @@
     const tag = (e.target && e.target.tagName) || "";
     if (/^(TEXTAREA|INPUT|SELECT)$/.test(tag) && e.target.type !== "range" && e.target.type !== "checkbox") return;
     const k = e.key;
+    if (mirrorCheckResolve) {
+      if (k === " " || k === "Enter") { finishMirrorCheck(true); e.preventDefault(); e.stopPropagation(); return; }
+      if (k === "Escape" || k === "c" || k === "C") { finishMirrorCheck(false); e.preventDefault(); e.stopPropagation(); return; }
+    } else if (mirrorCheckActive && (k === "Escape" || k === "c" || k === "C")) {
+      showMirrorCheck(false); e.preventDefault(); e.stopPropagation(); return;
+    }
     let handled = true;
     if (k === "Enter" && e.shiftKey) {
       if (!recording) startRecording();
@@ -1438,6 +1522,7 @@
     else if (k === "[") setFont(S.fontSize - 4);
     else if (k === "]") setFont(S.fontSize + 4);
     else if (k === "m" || k === "M") { S.mirror = !S.mirror; $("mirror").checked = S.mirror; save(); applyPrompterStyle(); }
+    else if ((k === "c" || k === "C") && !recording) { showMirrorCheck(!mirrorCheckActive ? "preview" : false); }
     else if (k === "f" || k === "F") {
       const doc = e.view ? e.view.document : document;
       if (doc !== document) { if (!doc.fullscreenElement) doc.documentElement.requestFullscreen().catch(() => {}); else doc.exitFullscreen(); }
@@ -1523,6 +1608,8 @@
     slider("readLine", "readLine", "lineVal", v => v + "%", () => applyPrompterStyle());
     slider("speed", "speed", "speedVal", v => String(v));
     $("mirror").checked = S.mirror; $("mirror").onchange = e => { S.mirror = e.target.checked; save(); applyPrompterStyle(); };
+    $("mirrorCheckOn").checked = S.mirrorCheck; $("mirrorCheckOn").onchange = e => { S.mirrorCheck = e.target.checked; save(); };
+    $("mirrorCheckBtn").onclick = () => { if (!recording) showMirrorCheck(mirrorCheckActive ? false : "preview"); };
     $("lang").value = S.lang; $("lang").onchange = e => { S.lang = e.target.value; save(); if (rec) { stopSpeech(); if (S.mode === "voice" && pw && !pw.closed) startSpeech(); } };
     $("onDevice").checked = S.onDevice; $("onDevice").onchange = e => { S.onDevice = e.target.checked; localFailed = false; save(); if (rec) { stopSpeech(); startSpeech(); } };
     document.querySelectorAll("#modeSeg button").forEach(b => (b.onclick = () => setMode(b.dataset.mode)));
