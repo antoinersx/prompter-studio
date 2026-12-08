@@ -117,7 +117,7 @@
   const DEFAULTS = {
     tail: 12,         // heard words considered per update
     back: 80,         // how far back a re-say can jump (words)
-    fwd: 40,          // how far ahead a skip can jump (words)
+    fwd: 80,          // how far ahead a skip/catch-up can jump (words)
     normalMin: 1.4,   // score to advance 1-2 words
     normalFarMin: 2.4,// score to advance 3-4 words
     jumpMin: 3.0,     // score for a skip ahead or a re-say jump back
@@ -198,6 +198,7 @@
     update(heard, opts) {
       if (!heard || !heard.length || !this.n) return null;
       const allowSkip = !opts || opts.allowSkip !== false;
+      const avoidNorm = opts && typeof opts.avoidNorm === "number" ? opts.avoidNorm : -1;
       const H = heard.slice(-this.o.tail - 1);
       const o = this.o;
       const last = this.cursor - 1;
@@ -226,7 +227,8 @@
           } else if (e < secLo || e > secHi) {
             continue;                    // no skip or re-say into another section
           } else if (delta > 4) {
-            type = "skip"; penalty = 1.0; ok = allowSkip && r.c >= 3 && s >= o.jumpMin;
+            const nearAvoid = avoidNorm >= 0 && Math.abs(e - avoidNorm) <= 8;
+            type = "skip"; penalty = 1.0; ok = allowSkip && !nearAvoid && r.c >= 3 && s >= o.jumpMin;
           } else {
             const atSent = this.sentStarts && (this.sentStarts.has(r.lo) || this.sentStarts.has(r.lo - 1));
             type = "resay"; penalty = atSent ? 0.6 : 1.0;

@@ -513,16 +513,18 @@
 
   function gotoTok(i, opts) {
     const prev = curTok;
+    const prevNorm = follower.cursor;
     i = clampTok(i);
     if (S.mode === "voice") {
-      follower.setCursor(M.tokens[i] ? M.tokens[i].normStart : M.norm.length);
-      heardReset({ manual: true });
+      const nextNorm = M.tokens[i] ? M.tokens[i].normStart : M.norm.length;
+      follower.setCursor(nextNorm);
+      heardReset({ manual: true, jumpedBack: nextNorm < prevNorm, prevNorm });
       manualGlideUntil = performance.now() + 500;
     }
     setCurTok(i);
     paintTo(i, true);
-    target = centerY(i);
-    if (S.mode === "manual") pos = target;
+    target = S.mode === "voice" ? smoothTargetY(i) : centerY(i);
+    if (S.mode === "manual") { pos = target; scrollVel = 0; }
     if (opts && opts.fromScrollBack) scheduleScrollBackRetake(prev, i);
     updateSpeechPill();
   }
@@ -531,13 +533,15 @@
     e.preventDefault();
     if (!M.tokens.length || !pw || pw.closed) return;
     const prev = curTok;
+    const prevNorm = follower.cursor;
     const scale = e.deltaMode === 1 ? S.fontSize * 1.3 : e.deltaMode === 2 ? pw.innerHeight : 1;
     const maxPos = centerY(M.tokens.length);
     const nextPos = Math.max(0, Math.min(maxPos, target + e.deltaY * scale));
     const tok = tokAtY(nextPos);
     if (S.mode === "voice") {
-      follower.setCursor(M.tokens[tok] ? M.tokens[tok].normStart : M.norm.length);
-      heardReset({ manual: true });
+      const nextNorm = M.tokens[tok] ? M.tokens[tok].normStart : M.norm.length;
+      follower.setCursor(nextNorm);
+      heardReset({ manual: true, jumpedBack: nextNorm < prevNorm, prevNorm });
     }
     setCurTok(tok);
     paintTo(tok, true);
@@ -549,21 +553,37 @@
 
   // ---------------- voice follow (Chrome speech recognition) ----------------
   let rec = null, speechWanted = false, voiceHold = false, finalWords = [], interimWords = [], lastHeard = 0, speechState = "off", localFailed = false;
-  let recSeen = new Map(), recCut = new Map(), navIgnoreUntil = 0, skipLockUntil = 0;
+  let recSeenWords = new Map(), recCutWords = new Map(), navIgnoreUntil = 0, avoidNorm = -1, avoidUntil = 0;
   let speechStartTimer = null, speechUsePlainStart = false, lastSpeechBounce = 0;
 
-  function isWaitingAtLine() { return performance.now() < skipLockUntil; }
+  function stripCutPrefix(words, cutWords) {
+    if (!cutWords || !cutWords.length) return words;
+    let k = 0;
+    while (k < cutWords.length && k < words.length && F.same(words[k], cutWords[k])) k++;
+    return k > 0 ? words.slice(k) : words;
+  }
+
+  function isWaitingAtLine() { return performance.now() < avoidUntil; }
 
   function heardReset(opts) {
     finalWords = [];
     interimWords = [];
-    for (const [idx, len] of recSeen) recCut.set(idx, len);
-    if (opts && opts.manual) {
+    for (const [idx, w] of recSeenWords) recCutWords.set(idx, w.slice());
+    if (opts && opts.manual && opts.jumpedBack) {
       const now = performance.now();
-      navIgnoreUntil = now + 700;
-      skipLockUntil = now + 3000;
+      navIgnoreUntil = now + 250;
+      if (now >= avoidUntil || avoidNorm < 0) {
+        avoidNorm = typeof opts.prevNorm === "number" ? opts.prevNorm : -1;
+      }
+      avoidUntil = now + 2500;
+    } else if (opts && opts.manual) {
+      navIgnoreUntil = performance.now() + 150;
+      avoidNorm = -1;
+      avoidUntil = 0;
     } else {
-      skipLockUntil = 0;
+      navIgnoreUntil = 0;
+      avoidNorm = -1;
+      avoidUntil = 0;
     }
   }
 
@@ -572,15 +592,16 @@
     if (!SR) { warn("speech", "Voice follow needs Google Chrome. This browser has no speech recognition, so use Manual scroll."); return; }
     speechWanted = true;
     if (rec) return;
-    recSeen.clear();
-    recCut.clear();
+    recSeenWords.clear();
+    recCutWords.clear();
     clearTimeout(speechStartTimer);
     const r = new SR();
     r.continuous = true; r.interimResults = true; r.maxAlternatives = 1; r.lang = S.lang;
     if (S.onDevice && !localFailed && "processLocally" in r) { try { r.processLocally = true; } catch { /* unsupported */ } }
-    r.onstart = () => { clearTimeout(speechStartTimer); speechState = "on"; warn("speech"); updateSpeechPill(); };
-    r.onresult = onSpeech;
+    r.onstart = () => { if (rec !== r) return; clearTimeout(speechStartTimer); speechState = "on"; warn("speech"); updateSpeechPill(); };
+    r.onresult = e => { if (rec !== r) return; onSpeech(e); };
     r.onerror = e => {
+      if (rec !== r) return;
       if (e.error === "no-speech" || e.error === "aborted") return;
       if ((e.error === "language-not-supported" || e.error === "service-not-allowed") && r.processLocally) {
         localFailed = true; toast("On-device speech isn't available for this language in your Chrome. Using Chrome's online speech instead.");
@@ -594,6 +615,7 @@
       warn("speech", msg);
     };
     r.onend = () => {
+      if (rec !== r) return;
       clearTimeout(speechStartTimer);
       rec = null; speechState = "off"; updateSpeechPill();
       if (speechWanted && pw && !pw.closed && S.mode === "voice") setTimeout(() => { if (speechWanted && !rec) startSpeech(); }, 250);
@@ -613,8 +635,13 @@
   function stopSpeech() {
     clearTimeout(speechStartTimer);
     speechWanted = false;
-    if (rec) { try { rec.abort(); } catch { /* ignore */ } }
-    rec = null; speechState = "off"; updateSpeechPill();
+    const old = rec;
+    rec = null; speechState = "off";
+    if (old) {
+      old.onstart = old.onresult = old.onerror = old.onend = null;
+      try { old.abort(); } catch { /* ignore */ }
+    }
+    updateSpeechPill();
   }
 
   function restartSpeech(reason) {
@@ -634,18 +661,20 @@
       const res = e.results[i];
       const text = res[0].transcript;
       const words = F.normalizePhrase(text);
-      recSeen.set(i, words.length);
+      recSeenWords.set(i, words);
       if (res.isFinal) {
         if (recording && !paused && text.trim()) session.transcript.push({ t: +nowSec().toFixed(2), text: text.trim() });
-        const cut = ignoring ? words.length : (recCut.get(i) || 0);
-        if (cut < words.length) finalWords.push(...words.slice(cut));
-        recSeen.delete(i);
-        recCut.delete(i);
+        if (!ignoring) {
+          const fresh = stripCutPrefix(words, recCutWords.get(i));
+          if (fresh.length) finalWords.push(...fresh);
+        }
+        recSeenWords.delete(i);
+        recCutWords.delete(i);
       } else if (ignoring) {
-        recCut.set(i, words.length);
+        recCutWords.set(i, words.slice());
       } else {
-        const cut = recCut.get(i) || 0;
-        if (cut < words.length) interim.push(...words.slice(cut));
+        const fresh = stripCutPrefix(words, recCutWords.get(i));
+        if (fresh.length) interim.push(...fresh);
       }
     }
     if (finalWords.length > 60) finalWords = finalWords.slice(-60);
@@ -657,10 +686,10 @@
   function feedHeard() {
     if (voiceHold || S.mode !== "voice" || countdownActive) return;
     const heard = finalWords.concat(interimWords).slice(-16);
-    const allowSkip = performance.now() >= skipLockUntil;
-    const ev = follower.update(heard, { allowSkip });
+    const activeAvoid = performance.now() < avoidUntil ? avoidNorm : -1;
+    const ev = follower.update(heard, { avoidNorm: activeAvoid });
     if (!ev) return;
-    if (ev.type === "advance" && skipLockUntil) { skipLockUntil = 0; updateSpeechPill(); }
+    if (ev.type === "advance" && avoidUntil) { avoidNorm = -1; avoidUntil = 0; updateSpeechPill(); }
     setCurTok(tokForNorm(follower.cursor));
     target = smoothTargetY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true, jumpedBackWords: ev.from - ev.to });
