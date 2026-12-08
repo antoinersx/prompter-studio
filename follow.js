@@ -117,7 +117,7 @@
   const DEFAULTS = {
     tail: 12,         // heard words considered per update
     back: 80,         // how far back a re-say can jump (words)
-    fwd: 40,          // how far ahead a skip can jump (words)
+    fwd: 80,          // how far ahead a skip/catch-up can jump (words)
     normalMin: 1.4,   // score to advance 1-2 words
     normalFarMin: 2.4,// score to advance 3-4 words
     jumpMin: 3.0,     // score for a skip ahead or a re-say jump back
@@ -130,10 +130,22 @@
       this.S = words;
       this.n = words.length;
       this.o = Object.assign({}, DEFAULTS, opts || {});
+      this.sentStarts = opts && opts.sentStarts ? new Set(opts.sentStarts) : null;
+      // Section starts (normalized word indexes). Jumps (skip / re-say) never cross a section,
+      // so clips with near-identical text (batches of Looms, take A / take B) can't steal the
+      // cursor. Reading on from the end of a section still advances into the next one.
+      this.secStarts = (opts && opts.sectionStarts ? opts.sectionStarts : []).filter(i => i > 0).sort((a, b) => a - b);
       this.cursor = 0;   // index of the next script word to be read
     }
 
     setCursor(i) { this.cursor = Math.max(0, Math.min(this.n, i | 0)); }
+
+    /** [first, last] normalized word index of the section holding word i. */
+    sectionRange(i) {
+      let a = 0, b = this.n - 1;
+      for (const st of this.secStarts) { if (st <= i) a = st; else { b = st - 1; break; } }
+      return [a, b];
+    }
 
     // score how well heard words (ending at heard[h]) align with script ending at S[e]
     // Score how well the heard words ending at heard[h] line up with the script ending at S[e].
@@ -183,8 +195,10 @@
      * Feed the most recent heard words (normalized, oldest first).
      * Returns null when the cursor holds, or {type, from, to, score}.
      */
-    update(heard) {
+    update(heard, opts) {
       if (!heard || !heard.length || !this.n) return null;
+      const allowSkip = !opts || opts.allowSkip !== false;
+      const avoidNorm = opts && typeof opts.avoidNorm === "number" ? opts.avoidNorm : -1;
       const H = heard.slice(-this.o.tail - 1);
       const o = this.o;
       const last = this.cursor - 1;
@@ -192,6 +206,7 @@
       const cands = [];
       const lo = Math.max(0, last - o.back);
       const hi = Math.min(this.n - 1, last + o.fwd);
+      const [secLo, secHi] = this.sectionRange(Math.max(0, last));
       for (let ao = 0; ao <= 1; ao++) {
         const h = H.length - 1 - ao;
         if (h < 0) break;
@@ -207,19 +222,30 @@
             ok = (r.c >= (delta <= 2 ? 1 : 2) && s >= (delta <= 2 ? o.normalMin : o.normalFarMin)) ||
                  (delta === 1 && s >= 2.2);   // small next word, backed by an in-sequence read
           } else if (delta > 4 && r.lo <= last + 2) {
-            // one long chunk of continuous reading from the cursor (recognizer sent several words at once)
+            // one long chunk of continuous reading from the cursor (even across a # section boundary)
             type = "advance"; penalty = 0; ok = r.c >= 2 && s >= o.normalFarMin;
+          } else if (e < secLo) {
+            continue;                    // no re-say jumping back into an earlier section
+          } else if (e > secHi) {
+            // Allow crossing forward into the next section when near the end of this section
+            // or reading from the start of the next section (prevents freezing at # headers).
+            const nearEnd = (secHi - last) <= 15 || r.lo <= secHi + 4;
+            const nearAvoid = avoidNorm >= 0 && Math.abs(e - avoidNorm) <= 8;
+            type = "skip"; penalty = 1.0; ok = allowSkip && nearEnd && !nearAvoid && r.c >= 3 && s >= o.jumpMin;
           } else if (delta > 4) {
-            type = "skip"; penalty = 1.0; ok = r.c >= 3 && s >= o.jumpMin;
+            const nearAvoid = avoidNorm >= 0 && Math.abs(e - avoidNorm) <= 8;
+            type = "skip"; penalty = 1.0; ok = allowSkip && !nearAvoid && r.c >= 3 && s >= o.jumpMin;
           } else {
-            type = "resay"; penalty = 1.0; ok = r.c >= 2 && s >= o.jumpMin;
+            const atSent = this.sentStarts && (this.sentStarts.has(r.lo) || this.sentStarts.has(r.lo - 1));
+            type = "resay"; penalty = atSent ? 0.6 : 1.0;
+            ok = r.c >= 2 && s >= (atSent ? Math.min(o.jumpMin, 2.2) : o.jumpMin);
           }
-          if (ok) cands.push({ type, e, s, adj: s - penalty, dist: Math.abs(delta - 1) });
+          if (ok) cands.push({ type, e, s, adj: s - penalty, dist: Math.abs(delta - 1), margin: (type === "resay" && this.sentStarts && (this.sentStarts.has(r.lo) || this.sentStarts.has(r.lo - 1))) ? 0.25 : o.jumpMargin });
         }
       }
       let best = null;
       for (const c of cands) {
-        if (c.type !== "advance" && c.s < here + o.jumpMargin) continue;
+        if (c.type !== "advance" && c.s < here + c.margin) continue;
         if (!best || c.adj > best.adj + 1e-9 || (Math.abs(c.adj - best.adj) < 1e-9 && c.dist < best.dist)) best = c;
       }
       if (!best) return null;

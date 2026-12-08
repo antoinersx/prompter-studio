@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""prompter-enqueue — drop a preloaded script into Prompter Studio's morning queue.
+
+Works even when Prompter Studio is closed (writes JSON directly to ~/.prompter-studio/queue/).
+
+Examples:
+  prompter-enqueue --project "PolarRank" --title "Loom for Acme" --format loom \
+    --brief "60s personalized Loom for Acme CEO. Mention their AI search gap." \
+    --url "https://acme.com" --script "Hey Sarah, I just ran PolarRank on Acme..."
+
+  cat script.txt | prompter-enqueue --project "StalkChain" --title "Whale Pickup" \
+    --format pickup --brief "2 pickup lines to splice at 02:14"
+
+  prompter-enqueue --json payload.json
+  prompter-enqueue --list
+"""
+import argparse, datetime, json, os, re, sys
+from pathlib import Path
+
+QUEUE_DIR = Path(os.environ.get("PROMPTER_QUEUE_DIR", "~/.prompter-studio/queue")).expanduser()
+VALID_FORMATS = ("long", "short", "pickup", "loom", "")
+VALID_PRIORITIES = ("high", "normal", "low")
+
+
+def slugify(s):
+    s = re.sub(r"[^a-z0-9]+", "-", str(s or "script").lower()).strip("-")
+    return (s[:48] or "script")
+
+
+def normalize_item(d: dict) -> dict:
+    script = str(d.get("script") or "").strip()
+    if not script:
+        raise ValueError("`script` must be non-empty")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    title = str(d.get("title") or "Untitled take").strip()
+    fmt = str(d.get("format") or "").strip().lower()
+    if fmt not in VALID_FORMATS:
+        fmt = ""
+    prio = str(d.get("priority") or "normal").strip().lower()
+    if prio not in VALID_PRIORITIES:
+        prio = "normal"
+    item_id = slugify(d.get("id") or f"{now.strftime('%Y-%m-%d_%H%M%S')}_{title}")
+    item = {
+        "schemaVersion": 1,
+        "id": item_id,
+        "project": str(d.get("project") or "").strip(),
+        "title": title,
+        "format": fmt,
+        "priority": prio,
+        "brief": str(d.get("brief") or "").strip(),
+        "url": str(d.get("url") or "").strip(),
+        "source": str(d.get("source") or "cli").strip(),
+        "status": "done" if d.get("status") == "done" else "pending",
+        "createdAt": str(d.get("createdAt") or now.isoformat()),
+        "script": script,
+    }
+    for opt in ("thumbnailPath", "animationPath", "outputFolder"):
+        if d.get(opt):
+            item[opt] = str(d[opt]).strip()
+    return item
+
+
+def cmd_list():
+    QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    items = []
+    for p in sorted(QUEUE_DIR.glob("*.json")):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if d.get("status") != "done":
+                items.append(d)
+        except Exception:
+            continue
+    prio_rank = {"high": 0, "normal": 1, "low": 2}
+    items.sort(key=lambda x: (prio_rank.get(x.get("priority", "normal"), 1), x.get("createdAt", "")))
+    if not items:
+        print(f"Queue is empty ({QUEUE_DIR})")
+        return 0
+    total_words = 0
+    for it in items:
+        words = len(str(it.get("script") or "").split())
+        total_words += words
+        tags = [x for x in (it.get("project"), (it.get("format") or "").upper()) if x]
+        tag_str = f"[{' · '.join(tags)}] " if tags else ""
+        prio = "🔥 " if it.get("priority") == "high" else ""
+        print(f"{prio}{tag_str}{it.get('title')} (~{max(10, round(words / 2.5))}s) — {it.get('id')}")
+        if it.get("brief"):
+            print(f"   {it['brief'][:120]}")
+    print(f"\n{len(items)} pending (~{round(total_words / 150, 1)} min at 150 wpm)")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Enqueue a script into Prompter Studio.")
+    ap.add_argument("--list", action="store_true", help="List pending scripts in the queue")
+    ap.add_argument("--json", dest="json_in", help="Read full JSON payload from file path or '-' for stdin")
+    ap.add_argument("--project", default="", help="Project name (e.g. PolarRank, StalkChain, Handsome Finance)")
+    ap.add_argument("--title", default="", help="Take title (auto-fills Take name in Prompter Studio)")
+    ap.add_argument("--format", default="", choices=["", "long", "short", "pickup", "loom"], help="Video format")
+    ap.add_argument("--priority", default="normal", choices=["high", "normal", "low"], help="Queue priority")
+    ap.add_argument("--brief", default="", help="Director brief shown above the script")
+    ap.add_argument("--url", default="", help="Reference URL (e.g. lead website for Loom or doc link)")
+    ap.add_argument("--source", default="agent", help="Originating agent or workflow name")
+    ap.add_argument("--script", default="", help="Inline script text")
+    ap.add_argument("--script-file", default="", help="Path to script text/markdown file")
+    ap.add_argument("--thumbnail", default="", help="Optional thumbnail file path")
+    ap.add_argument("--animation", default="", help="Optional animation file path")
+    ap.add_argument("--output-dir", default="", help="Optional delivery folder for the media pipeline")
+    ap.add_argument("--id", default="", help="Optional explicit item id")
+    args = ap.parse_args()
+
+    if args.list:
+        return cmd_list()
+
+    if args.json_in:
+        raw = sys.stdin.read() if args.json_in == "-" else Path(args.json_in).read_text(encoding="utf-8")
+        data = json.loads(raw)
+    else:
+        script = args.script
+        if args.script_file:
+            script = Path(args.script_file).read_text(encoding="utf-8")
+        elif not script and not sys.stdin.isatty():
+            script = sys.stdin.read()
+        data = {
+            "id": args.id or None,
+            "project": args.project,
+            "title": args.title,
+            "format": args.format,
+            "priority": args.priority,
+            "brief": args.brief,
+            "url": args.url,
+            "source": args.source,
+            "script": script,
+            "thumbnailPath": args.thumbnail or None,
+            "animationPath": args.animation or None,
+            "outputFolder": args.output_dir or None,
+        }
+
+    item = normalize_item(data)
+    QUEUE_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = QUEUE_DIR / f"{item['id']}.json"
+    out_path.write_text(json.dumps(item, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"ok": True, "path": str(out_path), "id": item["id"], "title": item["title"]}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)

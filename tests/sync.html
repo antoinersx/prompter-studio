@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Sync check</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #888; font: 20px system-ui; }
+  #box { position: fixed; inset: 0; display: grid; place-items: center; }
+  #clock { font: 120px ui-monospace, monospace; color: #fff; }
+  body.flash { background: #fff; }
+  body.flash #clock { color: #000; }
+</style>
+<div id="box">
+  <div>
+    <div id="clock">--</div>
+    <p id="msg">Click once to start. The page flashes white and beeps every 5 s. For tests/sync_check.py.</p>
+  </div>
+</div>
+<script>
+// Every 5 s on the wall clock (epoch ms divisible by 5000): a 1 kHz beep for 100 ms and a white flash for 100 ms.
+// sync_check.py finds the flash in screen.mp4 and the beep in system.m4a / mic.m4a.
+const clock = document.getElementById("clock");
+let ctx = null;
+document.addEventListener("click", () => {
+  if (ctx) return;
+  ctx = new AudioContext({ latencyHint: "interactive" });
+  document.getElementById("msg").textContent = "Running. Clap 3 times on camera now, then leave this on screen.";
+  schedule();
+});
+function schedule() {
+  const now = Date.now();
+  const next = Math.ceil((now + 300) / 5000) * 5000;
+  const ts = ctx.getOutputTimestamp();
+  // Map the wall-clock time to the audio clock so the beep and the flash start together.
+  const at = ts.contextTime + (next - (performance.timeOrigin + ts.performanceTime)) / 1000;
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.frequency.value = 1000; g.gain.value = 0.5;
+  o.connect(g).connect(ctx.destination);
+  o.start(at); o.stop(at + 0.1);
+  const flash = () => {
+    if (Date.now() < next) return requestAnimationFrame(flash);
+    document.body.classList.add("flash");
+    setTimeout(() => document.body.classList.remove("flash"), 100);
+    setTimeout(schedule, 500);
+  };
+  requestAnimationFrame(flash);
+}
+setInterval(() => { clock.textContent = new Date().toISOString().slice(17, 23); }, 16);
+</script>

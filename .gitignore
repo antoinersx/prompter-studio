@@ -1,7 +1,2 @@
-.DS_Store
-node_modules/
-__pycache__/
-*.part*.mp4
-*.part*.webm
-*.part*.m4a
 .ps-launch-check
+.DS_Store

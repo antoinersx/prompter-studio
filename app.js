@@ -12,8 +12,8 @@
   // ---------------- settings (remembered in this browser) ----------------
   const DEF = {
     script: "", wpm: 150, camA: "", camB: "", mic: "", res: "1920x1080", fps: "30", bitrate: 16,
-    fontSize: 60, textWidth: 88, readLine: 33, speed: 70, mirror: false, lang: "en-US",
-    onDevice: false, mode: "voice", takeName: "", spell: true,
+    fontSize: 60, textWidth: 88, readLine: 33, speed: 70, mirror: false, mirrorCheck: true, lang: "en-US",
+    onDevice: false, mode: "voice", takeName: "", spell: true, screen: false, helper: true,
   };
   const S = (() => { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem("ps.settings") || "{}")); } catch { return { ...DEF }; } })();
   let saveTimer;
@@ -58,8 +58,14 @@
   function toast(text, ms = 5000) { $("notice").textContent = text; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $("notice").textContent = ""; }, ms); }
 
   // ---------------- script model ----------------
+  function makeFollower(model) {
+    const sentStarts = [];
+    for (const t of model.tokens) if (t.sent && t.normEnd > t.normStart) sentStarts.push(t.normStart);
+    const sectionStarts = model.sections.map(x => model.tokens[x.tok] ? model.tokens[x.tok].normStart : model.norm.length);
+    return new F.Follower(model.norm, { sentStarts, sectionStarts });
+  }
   let M = parseScript(S.script);
-  let follower = new F.Follower(M.norm);
+  let follower = makeFollower(M);
   let curTok = 0;
 
   function parseScript(text) { return window.ScriptModel.parse(text, F); }
@@ -79,11 +85,27 @@
     return M.tokens.slice(s, e).map(t => t.raw).join(" ");
   }
 
+  function renderSectionBar() {
+    const bar = $("sectionBar");
+    if (!bar) return;
+    bar.textContent = "";
+    M.sections.forEach((sec, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.dataset.sec = String(idx);
+      btn.textContent = idx < 9 ? `${idx + 1}. ${sec.title}` : sec.title;
+      btn.title = idx < 9 ? `Jump to section (key ${idx + 1})` : "Jump to section";
+      btn.onclick = () => { gotoTok(sec.tok); mark("section", { section: sec.title }); };
+      bar.appendChild(btn);
+    });
+  }
+
   function updateScriptStats() {
     const words = M.norm.length;
     $("wordCount").textContent = `${words.toLocaleString()} words`;
     $("estRuntime").textContent = `~${fmtClock(words / (S.wpm || 150) * 60)} at ${S.wpm} wpm`;
     $("sectionCount").textContent = `${M.sections.length} section${M.sections.length === 1 ? "" : "s"}`;
+    renderSectionBar();
   }
 
   let reparseTimer;
@@ -92,7 +114,7 @@
     reparseTimer = setTimeout(() => {
       const keep = curTok;
       M = parseScript(S.script);
-      follower = new F.Follower(M.norm);
+      follower = makeFollower(M);
       curTok = clampTok(keep);
       follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length);
       heardReset();
@@ -143,6 +165,166 @@
     toast("Restored the script from before formatting.");
   }
 
+  let aiFormatting = false;
+  async function formatWithClaude() {
+    if (aiFormatting) return;
+    if (!S.script.trim()) { toast("Paste a script first."); return; }
+    const btn = $("formatAiBtn");
+    const origLabel = btn.textContent;
+    const fit = charsPerLine();
+    const max = Math.max(16, Math.min(48, fit.n));
+    aiFormatting = true;
+    btn.disabled = true;
+    btn.textContent = "Formatting with Claude…";
+    try {
+      const r = await fetch("/api/format-ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ script: S.script, maxChars: max, spell: S.spell }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.text) throw new Error(j.error || `HTTP ${r.status}`);
+      undoStack.push(S.script); if (undoStack.length > 20) undoStack.shift();
+      $("script").value = S.script = j.text; save(); onScriptEdited();
+      $("undoFormat").disabled = false;
+      toast(`✓ Formatted with local Claude (target ~${max} chars/line). Click Undo to revert.`, 7000);
+    } catch (err) {
+      toast(`Claude format failed: ${err.message}`, 9000);
+    } finally {
+      aiFormatting = false;
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
+  }
+
+  // ---------------- recording queue (preloaded scripts from other AI projects) ----------------
+  let queueItems = [], activeQueueId = null, queueShowDone = false;
+
+  function renderBrief() {
+    const bar = $("briefBanner");
+    if (!bar) return;
+    const item = queueItems.find(x => x.id === activeQueueId);
+    if (!item || (!item.brief && !item.project && !item.url)) { bar.classList.remove("show"); return; }
+    $("briefProj").textContent = item.project || "SCRIPT";
+    const fmtEl = $("briefFmt");
+    if (fmtEl) {
+      fmtEl.textContent = (item.format || "").toUpperCase();
+      fmtEl.style.display = item.format ? "inline-block" : "none";
+    }
+    $("briefTitle").textContent = item.title || "";
+    $("briefBody").textContent = item.brief || "No director brief provided.";
+    const linkEl = $("briefLink");
+    if (linkEl) {
+      const safeUrl = /^https?:\/\//i.test(item.url || "") ? item.url : "";
+      linkEl.href = safeUrl || "#";
+      linkEl.textContent = safeUrl ? `↗ ${safeUrl}` : "";
+      linkEl.style.display = safeUrl ? "inline-block" : "none";
+    }
+    $("briefDoneBtn").textContent = item.status === "done" ? "↺ Reopen" : "✓ Mark done";
+    bar.classList.add("show");
+  }
+
+  function loadQueueItem(item) {
+    if (!item) return;
+    if (S.script.trim() && S.script !== item.script) {
+      undoStack.push(S.script); if (undoStack.length > 20) undoStack.shift();
+      $("undoFormat").disabled = false;
+    }
+    activeQueueId = item.id;
+    $("script").value = S.script = item.script || "";
+    if (item.title) {
+      S.takeName = item.title;
+      $("takeName").value = S.takeName;
+    }
+    save();
+    clearTimeout(reparseTimer);
+    M = parseScript(S.script);
+    follower = makeFollower(M);
+    curTok = 0;
+    follower.setCursor(0);
+    heardReset();
+    updateScriptStats();
+    renderPrompter();
+    renderBrief();
+    renderQueue();
+    toast(`Loaded “${item.title}”${item.project ? ` (${item.project})` : ""}.`, 4000);
+  }
+
+  async function setQueueStatus(id, status) {
+    try {
+      const r = await fetch("/api/queue/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, status }),
+      });
+      if (!r.ok) return;
+      if (status === "delete" && activeQueueId === id) activeQueueId = null;
+      await loadQueue();
+    } catch { /* ignore */ }
+  }
+
+  function renderQueue() {
+    const list = $("queueList");
+    if (!list) return;
+    const pending = queueItems.filter(x => x.status !== "done");
+    const visible = queueShowDone ? queueItems : pending;
+    $("queueCount").textContent = String(pending.length);
+    list.textContent = "";
+    $("queueHint").style.display = visible.length ? "none" : "block";
+    for (const item of visible) {
+      const row = document.createElement("div");
+      row.className = "qitem" + (item.id === activeQueueId ? " active" : "") + (item.status === "done" ? " done" : "");
+      const meta = document.createElement("div");
+      meta.className = "qmeta";
+      const title = document.createElement("div");
+      title.className = "qtitle";
+      if (item.project) {
+        const badge = document.createElement("span");
+        badge.className = "qproj";
+        badge.textContent = item.project;
+        title.appendChild(badge);
+      }
+      if (item.format) {
+        const fmt = document.createElement("span");
+        fmt.className = "qfmt";
+        fmt.textContent = item.format;
+        title.appendChild(fmt);
+      }
+      const tspan = document.createElement("span");
+      tspan.textContent = (item.priority === "high" ? "🔥 " : "") + (item.title || item.id);
+      title.appendChild(tspan);
+      meta.appendChild(title);
+      if (item.brief) {
+        const b = document.createElement("div");
+        b.className = "qbrief";
+        b.textContent = item.brief;
+        meta.appendChild(b);
+      }
+      const loadBtn = document.createElement("button");
+      loadBtn.type = "button";
+      loadBtn.textContent = item.id === activeQueueId ? "Loaded" : "Load";
+      loadBtn.onclick = () => loadQueueItem(item);
+      const doneBtn = document.createElement("button");
+      doneBtn.type = "button";
+      doneBtn.title = item.status === "done" ? "Move back to pending" : "Mark recorded / done";
+      doneBtn.textContent = item.status === "done" ? "↺" : "✓";
+      doneBtn.onclick = () => setQueueStatus(item.id, item.status === "done" ? "pending" : "done");
+      row.append(meta, loadBtn, doneBtn);
+      list.appendChild(row);
+    }
+    renderBrief();
+  }
+
+  async function loadQueue(syncRemote) {
+    try {
+      const r = await fetch(syncRemote ? "/api/queue?sync=1" : "/api/queue");
+      if (!r.ok) return;
+      const j = await r.json();
+      queueItems = Array.isArray(j.items) ? j.items : [];
+      renderQueue();
+    } catch { /* static server without /api/queue */ }
+  }
+
   // ---------------- prompter window ----------------
   let pw = null, tops = [], heights = [], lastTs = 0, pos = 0, target = 0, playing = false, countdownActive = false, doneUpTo = 0;
   const pd = () => (pw && !pw.closed && pw.__psReady ? pw.document : null);
@@ -157,6 +339,12 @@
       if (!pw.document.getElementById("script")) { setTimeout(onReady, 50); return; }
       pw.__psReady = true;
       pw.document.addEventListener("keydown", onKey);
+      pw.document.addEventListener("wheel", onWheel, { passive: false });
+      const mc = pw.document.getElementById("mirrorCheck");
+      if (mc) mc.addEventListener("click", () => {
+        if (mirrorCheckResolve) finishMirrorCheck(true);
+        else showMirrorCheck(false);
+      });
       pw.addEventListener("resize", () => { measure(); retarget(true); });
       pw.addEventListener("pagehide", () => { stopSpeech(); updateSpeechPill(); });
       renderPrompter();
@@ -234,6 +422,21 @@
     return tops[i] + heights[i] / 2;
   }
 
+  // Smooth sub-line target: glides continuously across the words on a visual line instead of snapping 1 full line at a time.
+  function smoothTargetY(i) {
+    if (!M.tokens.length || !tops.length) return 0;
+    if (i >= M.tokens.length) return centerY(M.tokens.length);
+    const y0 = centerY(i);
+    const rowTop = tops[i];
+    let lo = i, hi = i;
+    while (lo > 0 && tops[lo - 1] === rowTop) lo--;
+    while (hi + 1 < M.tokens.length && tops[hi + 1] === rowTop) hi++;
+    const nextY = hi + 1 < M.tokens.length ? centerY(hi + 1) : y0;
+    const count = hi - lo + 1;
+    const frac = count > 1 ? (i - lo) / count : 0;
+    return y0 + (nextY - y0) * frac;
+  }
+
   // first token of the line sitting on the reading line
   function tokAtY(y) {
     if (!M.tokens.length) return 0;
@@ -262,9 +465,10 @@
     curTok = i; paintTo(i, false);
   }
 
+  let scrollVel = 0;
   function retarget(snap) {
-    target = centerY(curTok);
-    if (snap || S.mode === "manual") pos = target;
+    target = S.mode === "voice" ? smoothTargetY(curTok) : centerY(curTok);
+    if (snap || S.mode === "manual") { pos = target; scrollVel = 0; }
   }
 
   function loop(ts) {
@@ -277,42 +481,127 @@
       const maxPos = centerY(M.tokens.length);
       if (pos > maxPos) { pos = maxPos; playing = false; }
       if (pos < 0) pos = 0;
+      scrollVel = 0;
       setCurTok(tokAtY(pos));
-    } else {
-      pos += (target - pos) * Math.min(1, dt * 7);
+    } else if (dt > 0) {
+      // Exact critically damped spring: C1-smooth velocity, zero overshoot, snappier on manual jumps.
+      const w = performance.now() < manualGlideUntil ? 16 : 5.5;
+      const diff = pos - target;
+      const exp = Math.exp(-w * dt);
+      const nextPos = target + (diff + (scrollVel + w * diff) * dt) * exp;
+      scrollVel = (scrollVel - (scrollVel + w * diff) * w * dt) * exp;
+      pos = nextPos;
     }
-    d.getElementById("script").style.transform = `translate3d(0, ${(readY - pos).toFixed(1)}px, 0)`;
+    d.getElementById("script").style.transform = `translate3d(0, ${(readY - pos).toFixed(2)}px, 0)`;
     pw.requestAnimationFrame(loop);
   }
 
-  function gotoTok(i) {
+  let scrollBackMarkTimer = null, scrollBackOrigin = null, manualGlideUntil = 0;
+  function scheduleScrollBackRetake(prevTok, nextTok) {
+    if (!recording || paused || nextTok >= prevTok) return;
+    if (scrollBackOrigin == null) scrollBackOrigin = prevTok;
+    clearTimeout(scrollBackMarkTimer);
+    scrollBackMarkTimer = setTimeout(() => {
+      const origin = scrollBackOrigin;
+      scrollBackOrigin = null;
+      scrollBackMarkTimer = null;
+      if (recording && !paused && curTok < origin) {
+        mark("retake", { auto: true, via: "scroll-back" });
+      }
+    }, 900);
+  }
+
+  function gotoTok(i, opts) {
+    const prev = curTok;
+    const prevNorm = follower.cursor;
     i = clampTok(i);
     if (S.mode === "voice") {
-      follower.setCursor(M.tokens[i] ? M.tokens[i].normStart : M.norm.length);
-      heardReset();
+      const nextNorm = M.tokens[i] ? M.tokens[i].normStart : M.norm.length;
+      follower.setCursor(nextNorm);
+      heardReset({ manual: true, jumpedBack: nextNorm < prevNorm, prevNorm });
+      manualGlideUntil = performance.now() + 500;
     }
     setCurTok(i);
     paintTo(i, true);
-    target = centerY(i);
-    if (S.mode === "manual") pos = target;
+    target = S.mode === "voice" ? smoothTargetY(i) : centerY(i);
+    if (S.mode === "manual") { pos = target; scrollVel = 0; }
+    if (opts && opts.fromScrollBack) scheduleScrollBackRetake(prev, i);
+    updateSpeechPill();
+  }
+
+  function onWheel(e) {
+    e.preventDefault();
+    if (!M.tokens.length || !pw || pw.closed) return;
+    const prev = curTok;
+    const prevNorm = follower.cursor;
+    const scale = e.deltaMode === 1 ? S.fontSize * 1.3 : e.deltaMode === 2 ? pw.innerHeight : 1;
+    const maxPos = centerY(M.tokens.length);
+    const nextPos = Math.max(0, Math.min(maxPos, target + e.deltaY * scale));
+    const tok = tokAtY(nextPos);
+    if (S.mode === "voice") {
+      const nextNorm = M.tokens[tok] ? M.tokens[tok].normStart : M.norm.length;
+      follower.setCursor(nextNorm);
+      heardReset({ manual: true, jumpedBack: nextNorm < prevNorm, prevNorm });
+    }
+    setCurTok(tok);
+    paintTo(tok, true);
+    target = pos = nextPos;
+    scrollVel = 0;
+    if (e.deltaY < 0) scheduleScrollBackRetake(prev, tok);
+    updateSpeechPill();
   }
 
   // ---------------- voice follow (Chrome speech recognition) ----------------
   let rec = null, speechWanted = false, voiceHold = false, finalWords = [], interimWords = [], lastHeard = 0, speechState = "off", localFailed = false;
+  let recSeenWords = new Map(), recCutWords = new Map(), navIgnoreUntil = 0, avoidNorm = -1, avoidUntil = 0;
+  let speechStartTimer = null, speechUsePlainStart = false, lastSpeechBounce = 0;
 
-  function heardReset() { finalWords = []; interimWords = []; }
+  function stripCutPrefix(words, cutWords) {
+    if (!cutWords || !cutWords.length) return words;
+    let k = 0;
+    while (k < cutWords.length && k < words.length && F.same(words[k], cutWords[k])) k++;
+    return k > 0 ? words.slice(k) : words;
+  }
+
+  function isWaitingAtLine() { return performance.now() < avoidUntil; }
+
+  function heardReset(opts) {
+    finalWords = [];
+    interimWords = [];
+    for (const [idx, w] of recSeenWords) recCutWords.set(idx, w.slice());
+    if (opts && opts.manual && opts.jumpedBack) {
+      const now = performance.now();
+      navIgnoreUntil = now + 250;
+      if (now >= avoidUntil || avoidNorm < 0) {
+        avoidNorm = typeof opts.prevNorm === "number" ? opts.prevNorm : -1;
+      }
+      avoidUntil = now + 2500;
+    } else if (opts && opts.manual) {
+      navIgnoreUntil = performance.now() + 150;
+      avoidNorm = -1;
+      avoidUntil = 0;
+    } else {
+      navIgnoreUntil = 0;
+      avoidNorm = -1;
+      avoidUntil = 0;
+    }
+  }
 
   function startSpeech() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) { warn("speech", "Voice follow needs Google Chrome. This browser has no speech recognition, so use Manual scroll."); return; }
     speechWanted = true;
     if (rec) return;
+    recSeenWords.clear();
+    recCutWords.clear();
+    clearTimeout(speechStartTimer);
     const r = new SR();
     r.continuous = true; r.interimResults = true; r.maxAlternatives = 1; r.lang = S.lang;
     if (S.onDevice && !localFailed && "processLocally" in r) { try { r.processLocally = true; } catch { /* unsupported */ } }
-    r.onstart = () => { speechState = "on"; warn("speech"); updateSpeechPill(); };
-    r.onresult = onSpeech;
+    r.onstart = () => { if (rec !== r) return; clearTimeout(speechStartTimer); speechState = "on"; warn("speech"); updateSpeechPill(); };
+    r.onresult = e => { if (rec !== r) return; onSpeech(e); };
     r.onerror = e => {
+      if (rec !== r) return;
       if (e.error === "no-speech" || e.error === "aborted") return;
       if ((e.error === "language-not-supported" || e.error === "service-not-allowed") && r.processLocally) {
         localFailed = true; toast("On-device speech isn't available for this language in your Chrome. Using Chrome's online speech instead.");
@@ -326,45 +615,83 @@
       warn("speech", msg);
     };
     r.onend = () => {
+      if (rec !== r) return;
+      clearTimeout(speechStartTimer);
       rec = null; speechState = "off"; updateSpeechPill();
       if (speechWanted && pw && !pw.closed && S.mode === "voice") setTimeout(() => { if (speechWanted && !rec) startSpeech(); }, 250);
     };
     rec = r;
-    const track = micStream && micStream.getAudioTracks()[0];
+    const track = !speechUsePlainStart && micStream && micStream.getAudioTracks()[0];
     try { if (track) r.start(track.clone()); else r.start(); }
-    catch { try { r.start(); } catch { /* already started */ } }
+    catch { speechUsePlainStart = true; try { r.start(); } catch { /* already started */ } }
+    speechStartTimer = setTimeout(() => {
+      if (rec === r && speechState !== "on" && speechWanted) {
+        speechUsePlainStart = true;
+        try { r.abort(); } catch { /* ignore */ }
+      }
+    }, 3000);
   }
 
   function stopSpeech() {
+    clearTimeout(speechStartTimer);
     speechWanted = false;
-    if (rec) { try { rec.abort(); } catch { /* ignore */ } }
-    rec = null; speechState = "off"; updateSpeechPill();
+    const old = rec;
+    rec = null; speechState = "off";
+    if (old) {
+      old.onstart = old.onresult = old.onerror = old.onend = null;
+      try { old.abort(); } catch { /* ignore */ }
+    }
+    updateSpeechPill();
+  }
+
+  function restartSpeech(reason) {
+    if (S.mode !== "voice") return;
+    lastSpeechBounce = performance.now();
+    speechUsePlainStart = true;
+    stopSpeech();
+    if (pw && !pw.closed) startSpeech();
+    if (reason) toast(reason, 4000);
   }
 
   function onSpeech(e) {
+    const now = performance.now();
+    const ignoring = now < navIgnoreUntil;
     const interim = [];
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const res = e.results[i];
       const text = res[0].transcript;
       const words = F.normalizePhrase(text);
+      recSeenWords.set(i, words);
       if (res.isFinal) {
-        finalWords.push(...words);
-        if (recording && text.trim()) session.transcript.push({ t: +nowSec().toFixed(2), text: text.trim() });
-      } else interim.push(...words);
+        if (recording && !paused && text.trim()) session.transcript.push({ t: +nowSec().toFixed(2), text: text.trim() });
+        if (!ignoring) {
+          const fresh = stripCutPrefix(words, recCutWords.get(i));
+          if (fresh.length) finalWords.push(...fresh);
+        }
+        recSeenWords.delete(i);
+        recCutWords.delete(i);
+      } else if (ignoring) {
+        recCutWords.set(i, words.slice());
+      } else {
+        const fresh = stripCutPrefix(words, recCutWords.get(i));
+        if (fresh.length) interim.push(...fresh);
+      }
     }
     if (finalWords.length > 60) finalWords = finalWords.slice(-60);
     interimWords = interim;
-    lastHeard = performance.now();
-    feedHeard();
+    lastHeard = now;
+    if (!ignoring) feedHeard();
   }
 
   function feedHeard() {
     if (voiceHold || S.mode !== "voice" || countdownActive) return;
     const heard = finalWords.concat(interimWords).slice(-16);
-    const ev = follower.update(heard);
+    const activeAvoid = performance.now() < avoidUntil ? avoidNorm : -1;
+    const ev = follower.update(heard, { avoidNorm: activeAvoid });
     if (!ev) return;
+    if (ev.type === "advance" && avoidUntil) { avoidNorm = -1; avoidUntil = 0; updateSpeechPill(); }
     setCurTok(tokForNorm(follower.cursor));
-    target = centerY(curTok);
+    target = smoothTargetY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true, jumpedBackWords: ev.from - ev.to });
     else if (ev.type === "skip") mark("skip-ahead", { auto: true, skippedWords: ev.to - ev.from });
   }
@@ -373,14 +700,15 @@
     const dot = $("speechDot");
     const heardRecently = performance.now() - lastHeard < 600;
     const on = speechState === "on";
+    const waiting = isWaitingAtLine();
     dot.className = "speechdot" + (on ? (heardRecently ? " heard" : " on") : "");
-    $("speechPill").lastChild.textContent = S.mode !== "voice" ? "voice off" : voiceHold ? "voice on hold" : on ? "listening" : speechWanted ? "starting…" : "voice off";
+    $("speechPill").lastChild.textContent = S.mode !== "voice" ? "voice off" : voiceHold ? "voice on hold" : waiting ? "waiting at line" : on ? "listening" : speechWanted ? "starting…" : "voice off";
     const d = pd();
     if (d) {
       d.getElementById("dot").className = "dot" + (on ? (heardRecently ? " heard" : " on") : "");
       const st = d.getElementById("state");
-      st.textContent = S.mode === "voice" ? (voiceHold ? "VOICE · HOLD" : on ? "VOICE" : "VOICE · STARTING") : (playing ? "MANUAL" : "MANUAL · PAUSED");
-      st.className = voiceHold || (S.mode === "manual" && !playing) ? "hold" : "";
+      st.textContent = S.mode === "voice" ? (voiceHold ? "VOICE · HOLD" : waiting ? "VOICE · WAITING AT LINE" : on ? "VOICE" : "VOICE · STARTING") : (playing ? "MANUAL" : "MANUAL · PAUSED");
+      st.className = voiceHold || waiting || (S.mode === "manual" && !playing) ? "hold" : "";
     }
   }
 
@@ -482,23 +810,222 @@
     } catch { analyser = null; }
   }
   const meterBuf = new Float32Array(1024);
-  function meterTick() {
+  let lastMeterTs = 0, speechStallMs = 0;
+  function meterTick(ts) {
+    const dt = lastMeterTs ? Math.min(100, ts - lastMeterTs) : 0;
+    lastMeterTs = ts;
     if (analyser) {
       analyser.getFloatTimeDomainData(meterBuf);
       let sum = 0; for (let i = 0; i < meterBuf.length; i++) sum += meterBuf[i] * meterBuf[i];
       const db = 20 * Math.log10(Math.sqrt(sum / meterBuf.length) + 1e-8);
       $("meter").style.width = Math.max(0, Math.min(100, (db + 60) / 60 * 100)) + "%";
+      // Watchdog: if the mic hears active speaking for >4.5s with zero SpeechRecognition results, bounce Chrome speech.
+      const now = performance.now();
+      if (S.mode === "voice" && !voiceHold && !countdownActive && pw && !pw.closed && speechState === "on") {
+        if (now - lastHeard < 3000) {
+          speechStallMs = 0;
+        } else if (db > -34) {
+          speechStallMs += dt;
+          if (speechStallMs > 4500 && now - lastSpeechBounce > 10000) {
+            speechStallMs = 0;
+            restartSpeech("Voice follow stalled — restarted automatically.");
+          }
+        } else if (db < -42) {
+          speechStallMs = Math.max(0, speechStallMs - dt * 0.5);
+        }
+      } else {
+        speechStallMs = 0;
+      }
     }
     requestAnimationFrame(meterTick);
   }
 
+  // ---------------- screen (optional track) ----------------
+  // Chrome shows its picker for every new capture, so the shared screen stays open between takes
+  // (like the cameras) until "Stop sharing" or "Choose screen" again.
+  let screenStream = null;
+  const liveScreen = () => screenStream && screenStream.getVideoTracks()[0]?.readyState === "live" ? screenStream : null;
+
+  async function pickScreen() {
+    // Shift+Enter pressed in the prompter window gives that window the user gesture, not this one.
+    const win = !navigator.userActivation?.isActive && pw && !pw.closed && pw.navigator.userActivation?.isActive ? pw : window;
+    if (!win.navigator.mediaDevices?.getDisplayMedia) { toast("This browser can't record the screen. Use Google Chrome."); return null; }
+    let s;
+    try {
+      s = await win.navigator.mediaDevices.getDisplayMedia({
+        video: { displaySurface: "monitor", frameRate: { ideal: 30, max: 30 }, width: { ideal: 3840 } },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
+        systemAudio: "include", selfBrowserSurface: "exclude", surfaceSwitching: "include", monitorTypeSurfaces: "include",
+      });
+    } catch (err) {
+      toast(err.name === "InvalidStateError" ? "Click “Choose screen” in this window first (Chrome needs a click here to open its screen picker)."
+        : err.name === "NotAllowedError" ? "Screen sharing was cancelled or blocked (System Settings › Privacy & Security › Screen Recording › Google Chrome)."
+          : `Screen capture failed (${err.name}).`, 9000);
+      return null;
+    }
+    if (screenStream && screenStream !== s) screenStream.getTracks().forEach(t => t.stop());
+    screenStream = s;
+    const v = s.getVideoTracks()[0];
+    v.contentHint = "detail";
+    v.onended = () => {
+      if (screenStream === s) screenStream = null;
+      showScreen();
+      if (recording) { warn("screenlost", "Screen sharing stopped: the take goes on without the screen."); mark("screen-lost"); }
+    };
+    warn("screenlost");
+    showScreen();
+    return s;
+  }
+
+  function showScreen() {
+    const s = liveScreen(), st = s && s.getVideoTracks()[0].getSettings();
+    $("screenLabel").textContent = !S.screen ? "Screen not recorded." : !s ? "Chrome asks which screen when you start recording." :
+      `Sharing ${st.displaySurface || "screen"} ${st.width}×${st.height} · system audio: ${s.getAudioTracks().length ? "yes" : "no"}`;
+  }
+
+  // ---------------- TakesHelper: cursor, screen context, live upload, share link ----------------
+  // Control socket ws://127.0.0.1:47811 (pipeline/record/helper, ControlProtocol.swift). The helper uploads the
+  // part files from the take folder while recording and runs the finish pass after `stop`.
+  const helper = { cfg: null, ws: null, ready: null, take: null, seq: 0, pending: new Map(), beat: null, state: "off", link: "" };
+  const epochMs = perfMs => performance.timeOrigin + perfMs;
+
+  function setHelperState(state) {
+    helper.state = state;
+    const pill = $("helperPill");
+    pill.textContent = { off: "HELPER OFF", ready: "HELPER", live: "● HELPER", lost: "HELPER LOST", error: "HELPER ERROR" }[state] || state;
+    pill.className = "pill" + (state === "live" ? " rec" : state === "lost" || state === "error" ? " saving" : "");
+  }
+
+  // Finds the absolute path of a folder created through its handle: write a probe file, ask the local server.
+  async function locate(parent, folderName) {
+    if (TEST && window.__psLocate) return window.__psLocate(folderName);   // tests record into OPFS, which has no path
+    const probe = `ps-probe-${Math.random().toString(36).slice(2)}.txt`;
+    await writeText(parent, probe, "");
+    try {
+      const r = await fetch(`/api/takes/locate?folder=${encodeURIComponent(folderName)}&probe=${probe}`, { cache: "no-store" });
+      const j = await r.json().catch(() => { throw new Error("restart Prompter Studio (this server has no TakesHelper support)"); });
+      if (!r.ok) throw new Error(j.error || r.status);
+      return j;
+    } finally { try { await parent.removeEntry(probe); } catch { /* leave it */ } }
+  }
+
+  function helperConnect() {
+    if (helper.ws && helper.ws.readyState <= 1) return helper.ready;
+    const ws = new WebSocket(`ws://127.0.0.1:${helper.cfg.port}`);
+    helper.ws = ws;
+    helper.ready = new Promise((res, rej) => { ws.onopen = () => res(ws); ws.onerror = () => rej(new Error("TakesHelper isn't running")); });
+    helper.ready.catch(() => {});
+    ws.onmessage = e => { try { onHelperEvent(JSON.parse(e.data)); } catch { /* not JSON */ } };
+    ws.onclose = () => {
+      if (helper.ws !== ws) return;
+      helper.ws = null;
+      if (helper.take) { setHelperState("lost"); setTimeout(() => helper.take && helperConnect().then(() => helperCall({ cmd: "status" })).catch(() => {}), 2000); }
+    };
+    return helper.ready;
+  }
+
+  // Sends a command; resolves with the helper's direct reply (state / pong / marker), rejects on error or timeout.
+  function helperCall(msg, timeoutMs = 3000) {
+    const ws = helper.ws;
+    if (!ws || ws.readyState !== 1) return Promise.reject(new Error("not connected to TakesHelper"));
+    const id = ++helper.seq;
+    ws.send(JSON.stringify(Object.assign({ token: helper.cfg.token, id }, msg)));
+    return new Promise((res, rej) => {
+      const timer = setTimeout(() => { helper.pending.delete(id); rej(new Error(`no answer to ${msg.cmd}`)); }, timeoutMs);
+      helper.pending.set(id, { res, rej, timer });
+    });
+  }
+  const helperSend = msg => helperCall(msg).catch(err => warn("helper", `TakesHelper: ${err.message}`));
+
+  function onHelperEvent(ev) {
+    const p = ev.id != null && helper.pending.get(ev.id);
+    if (p) { helper.pending.delete(ev.id); clearTimeout(p.timer); ev.event === "error" ? p.rej(new Error(ev.message)) : p.res(ev); }
+    if (ev.event === "state" && helper.take && ev.take === helper.take) {
+      if (ev.state !== "idle") { setHelperState("live"); warn("helper"); }
+      else if (recording) { setHelperState("error"); warn("helper", "TakesHelper stopped this take (no heartbeat for 30 s?). Cameras and mic keep recording."); }
+    } else if (ev.event === "share" && ev.take === helper.take) {
+      showLink(ev.url, "ready");
+      helper.take = null; setHelperState("ready");
+    }
+  }
+
+  async function openHelper() {
+    try { await fetch("/api/takes/open-helper", { method: "POST" }); } catch { return; }
+    for (let i = 0; i < 12; i++) {
+      await new Promise(r => setTimeout(r, 500));
+      try { await helperConnect(); return; } catch { /* still starting */ }
+    }
+  }
+
+  // Heartbeat from a worker: its timers aren't throttled when Chrome puts this tab in the background.
+  function startBeat() {
+    if (helper.beat) return;
+    helper.beat = new Worker(URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 5000)"], { type: "text/javascript" })));
+    helper.beat.onmessage = () => {
+      if (!helper.take) return;
+      if (helper.ws && helper.ws.readyState === 1) helperCall({ cmd: "ping" }).catch(() => {});
+      else helperConnect().catch(() => {});
+    };
+  }
+
+  // Sets up the helper for a new take folder. Returns the absolute take path, or null (take records without it).
+  async function helperPrepare(dir, folderName) {
+    if (!S.helper || !dir) return null;
+    try {
+      const loc = await locate(rootDir, folderName);
+      helper.cfg = loc;
+      try { await helperConnect(); } catch { await openHelper(); await helperConnect(); }
+      startBeat();
+      return loc.path;
+    } catch (err) {
+      setHelperState("off");
+      warn("helper", `No share link or screen context for this take: ${err.message}.`);
+      return null;
+    }
+  }
+
+  function showLink(url, note) {
+    helper.link = url || "";
+    $("shareLink").textContent = url || "";
+    $("shareNote").textContent = url ? (note === "ready" ? "ready" : "uploading while you record") : "";
+    $("shareRow").hidden = !url;
+  }
+
+  // takes.py live writes share.txt into the take folder a moment after the helper starts.
+  async function watchShareTxt(dir, take) {
+    for (let i = 0; i < 20 && helper.take === take && !helper.link; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      try {
+        const url = (await (await (await dir.getFileHandle("share.txt")).getFile()).text()).split(/\s+/)[0];
+        if (url && helper.take === take) { showLink(url, "live"); return; }
+      } catch { /* not there yet */ }
+    }
+  }
+
+  async function checkRootFolder() {
+    if (!rootDir || !S.helper) return;
+    try {
+      if ((await rootDir.queryPermission({ mode: "readwrite" })) !== "granted") return;
+      const loc = await locate(rootDir, "");
+      $("folderLabel").textContent = `Saving into: ${loc.path}/<take folder> · share links on`;
+    } catch (err) {
+      $("folderLabel").textContent = `Saving into: ${rootDir.name}/<take folder> · no share link: ${err.message}`;
+    }
+  }
+
   // ---------------- recording ----------------
-  let rootDir = null, recording = false, saving = false, session = null, stopArmedAt = 0;
+  let rootDir = null, recording = false, saving = false, starting = false, paused = false, session = null, stopArmedAt = 0;
   const VIDEO_MIMES = ["video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4;codecs=avc1.4d0028,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4", "video/webm;codecs=h264,opus", "video/webm;codecs=vp9,opus", "video/webm"];
   const AUDIO_MIMES = ["audio/mp4;codecs=mp4a.40.2", "audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
+  const SCREEN_MIMES = ["video/mp4;codecs=avc1.640033", "video/mp4;codecs=avc1.640028", "video/mp4;codecs=avc1", "video/webm;codecs=vp9", "video/webm"];
+  const SCREEN_BPS = 8e6;
   const pickMime = list => list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || "";
   const extFor = m => (m.startsWith("video/mp4") ? ".mp4" : m.startsWith("audio/mp4") ? ".m4a" : ".webm");
-  const nowSec = () => (session ? (performance.now() - session.t0) / 1000 : 0);
+  // Two clocks: the take clock (ms since t0, pauses included: startOffsetMs, pauses, the helper's files) and
+  // recorded time (pauses removed, what the media files contain: markers and transcript `t`, in seconds).
+  const takeMs = () => (session ? performance.now() - session.t0 : 0);
+  const pausedMs = () => (session ? session.pauses.reduce((a, p) => a + ((p.endMs ?? takeMs()) - p.startMs), 0) : 0);
+  const nowSec = () => (session ? (takeMs() - pausedMs()) / 1000 : 0);
 
   // Writes the recording in closed ~10 s part files, so a crash loses at most a few seconds.
   // On stop, the parts are joined into one file and removed.
@@ -579,28 +1106,99 @@
   }
   function showFolder() {
     $("folderLabel").textContent = rootDir ? `Saving into: ${rootDir.name}/<take folder>` : "No folder chosen: files will download when you stop.";
+    checkRootFolder();
+  }
+
+  // ---------------- mirrored camera framing check on prompter ----------------
+  let mirrorCheckActive = false, mirrorCheckResolve = null;
+
+  function showMirrorCheck(mode) {
+    const d = pd();
+    if (!d) {
+      if (mode) toast("Open the prompter window first to use Mirror check.");
+      return false;
+    }
+    const el = d.getElementById("mirrorCheck");
+    const vid = d.getElementById("mirrorCam");
+    const hint = d.getElementById("mirrorHint");
+    if (!el || !vid) return false;
+    if (mode) {
+      if (!camStreamA) { toast("Camera A isn't open. Click “Allow cameras and mic” first."); return false; }
+      vid.srcObject = camStreamA;
+      vid.play().catch(() => {});
+      hint.textContent = mode === "prestart"
+        ? "Check hair & center on yellow line · Space / Enter / click to start · Esc to cancel"
+        : "Mirror framing check · Press C or Esc (or click) to close";
+      el.classList.add("show");
+      mirrorCheckActive = true;
+      return true;
+    }
+    el.classList.remove("show");
+    vid.srcObject = null;
+    mirrorCheckActive = false;
+    return false;
+  }
+
+  function finishMirrorCheck(proceed) {
+    const res = mirrorCheckResolve;
+    mirrorCheckResolve = null;
+    showMirrorCheck(false);
+    if (res) res(proceed);
+  }
+
+  function waitForMirrorCheck() {
+    if (!showMirrorCheck("prestart")) return Promise.resolve(true);
+    toast("Mirror check on prompter: check hair & centering, then press Space / Enter (or click Start again).", 8000);
+    return new Promise(res => { mirrorCheckResolve = res; });
   }
 
   async function startRecording() {
-    if (recording || saving) return;
+    if (mirrorCheckResolve) { finishMirrorCheck(true); return; }
+    if (recording || saving || starting) return;
     if (!window.MediaRecorder) { toast("This browser can't record. Use Google Chrome."); return; }
     if (!camStreamA) { toast("Camera A isn't open. Click “Allow cameras and mic” first."); return; }
+    if (!TEST && S.mirrorCheck && pw && !pw.closed) {
+      const ok = await waitForMirrorCheck();
+      if (!ok) { toast("Recording cancelled during mirror check.", 3000); return; }
+    } else if (mirrorCheckActive) {
+      showMirrorCheck(false);
+    }
+    starting = true; setRecUI();
+    try { await beginTake(); } finally { starting = false; startStep = ""; setRecUI(); }
+  }
+
+  // Each start step shows on the pill; the ones that can hang without the user's help give up after a few seconds.
+  let startStep = "";
+  function step(name, promise, ms) {
+    startStep = name; setRecUI();
+    if (!ms) return promise;
+    let timer;
+    return Promise.race([promise, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${name} took over ${ms / 1000} s`)), ms); })])
+      .finally(() => clearTimeout(timer));
+  }
+
+  async function beginTake() {
+    // The screen picker first, while Chrome still counts the key press or click as a user gesture.
+    let screen = null;
+    if (S.screen && !(screen = liveScreen()) && !(screen = await step("pick a screen", pickScreen()))) return;
     let dir = null;
     const d = new Date();
     const folderName = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}_${slug(S.takeName)}`;
     if (rootDir) {
-      if (await ensurePermission(rootDir)) {
+      if (await step("allow folder access", ensurePermission(rootDir))) {
         try { dir = await rootDir.getDirectoryHandle(folderName, { create: true }); }
         catch (err) { toast(`Couldn't create the take folder (${err.name}). Files will download instead.`); }
       } else toast("No permission to write to the recordings folder. Files will download instead.");
     }
+    const takePath = await step("TakesHelper", helperPrepare(dir, folderName), 8000)
+      .catch(err => { setHelperState("off"); warn("helper", `No share link or screen context for this take: ${err.message}.`); return null; });
     const vMime = pickMime(VIDEO_MIMES), aMime = pickMime(AUDIO_MIMES);
     let mic = micStream && micStream.getAudioTracks()[0];
     let audioSync = null;
     warn("sync");
     if (mic) {
       try {
-        audioSync = await window.AudioSync.start(mic, CAM_LAG.test($("camA").selectedOptions[0]?.textContent || "") ? CAM_LINK_LAG_MS : 0);
+        audioSync = await step("audio sync", window.AudioSync.start(mic, CAM_LAG.test($("camA").selectedOptions[0]?.textContent || "") ? CAM_LINK_LAG_MS : 0), 5000);
         mic = audioSync.track;
       } catch (err) { warn("sync", `Audio sync correction is off for this take (${err.message || err.name}). Clap at the start and end.`); }
     }
@@ -608,8 +1206,8 @@
       { key: "camA", stream: camStreamA, label: $("camA").selectedOptions[0]?.textContent },
       { key: "camB", stream: camStreamB, label: $("camB").selectedOptions[0]?.textContent },
     ].filter(p => p.stream);
-    session = { folderName, dir, started: d, t0: performance.now(), markers: [], transcript: [], tracks: {}, stopped: [], audioSync };
-    const t0 = session.t0;
+    session = { folderName, dir, takePath, t0: performance.now(), markers: [], transcript: [], tracks: {}, pauses: [], audioSync, meta: Promise.resolve() };
+    const s = session, t0 = s.t0;
     const recs = [];
     const make = (key, stream, mime, opts, label) => {
       const ext = extFor(mime);
@@ -621,21 +1219,73 @@
       mr.onstart = () => { info.startOffsetMs = +(performance.now() - t0).toFixed(1); };
       mr.onerror = e => warn("rec" + key, `Recorder ${key} error: ${e.error ? e.error.name : "unknown"}`);
       info.done = new Promise(res => { mr.onstop = res; });
-      session.tracks[key] = info; recs.push(mr);
+      s.tracks[key] = info; recs.push(mr);
     };
     for (const p of plan) {
       const tracks = [p.stream.getVideoTracks()[0]]; if (mic) tracks.push(mic.clone());
       make(p.key, new MediaStream(tracks), vMime, { videoBitsPerSecond: Math.round(S.bitrate * 1e6), audioBitsPerSecond: 256000 }, p.label);
     }
     if (mic) make("mic", new MediaStream([mic.clone()]), aMime, { audioBitsPerSecond: 320000 }, $("mic").selectedOptions[0]?.textContent);
+    if (screen) {
+      const sv = screen.getVideoTracks()[0], sa = screen.getAudioTracks()[0];
+      make("screen", new MediaStream([sv]), pickMime(SCREEN_MIMES), { videoBitsPerSecond: SCREEN_BPS }, sv.label);
+      if (sa) make("system", new MediaStream([sa.clone()]), aMime, { audioBitsPerSecond: 256000 }, sa.label);
+    }
     try { for (const mr of recs) mr.start(1000); }
     catch (err) { recs.forEach(r => { try { r.stop(); } catch { /* ignore */ } }); toast(`Recording failed to start (${err.name}).`); session = null; return; }
-    recording = true;
+    recording = true; paused = false;
     $("markerLog").innerHTML = "";
     mark("start");
     if (!camStreamB) toast("Recording with Camera A only (Camera B isn't open).");
     setRecUI();
     countdown();
+    showLink("");
+    if (takePath) {
+      helper.take = takePath;
+      helperCall({ cmd: "start", take: takePath, source: "browser", t0: epochMs(t0) })
+        .then(() => { setHelperState("live"); watchShareTxt(dir, takePath); })
+        .catch(err => { if (helper.take === takePath) helper.take = null; setHelperState("error"); warn("helper", `TakesHelper didn't start this take: ${err.message}.`); });
+    }
+    // An early session.json (offsets, devices) so a crashed take can still be lined up.
+    setTimeout(() => { if (session === s && recording) writeSession(s, false); }, 2000);
+  }
+
+  function isoLocal(d) {
+    const o = -d.getTimezoneOffset(), a = Math.abs(o);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${o < 0 ? "-" : "+"}${pad(Math.floor(a / 60))}:${pad(a % 60)}`;
+  }
+
+  // session.json, take format v2 (pipeline/record/plans/shared-core.md §1) plus the fields prompter-takes reads.
+  function sessionMeta(s, final) {
+    const files = {};
+    for (const t of Object.values(s.tracks)) {
+      if (final && !t.saved) continue;
+      files[t.key] = {
+        file: t.file, kind: t.video ? "video" : "audio", mime: t.mime, bytes: t.sink.bytes, device: t.label,
+        startOffsetMs: t.startOffsetMs, pausesRemoved: true,
+        video: t.video ? Object.assign({}, t.video, t.key === "screen" ? { variableFrameRate: true } : {}) : null,
+      };
+    }
+    return {
+      version: 2, source: "browser", title: S.takeName || "take", state: final ? "stopped" : "recording",
+      app: "Prompter Studio", take: S.takeName || "", folder: s.folderName,
+      started: isoLocal(new Date(epochMs(s.t0))), durationSec: final ? s.durationSec : null, durationMs: final ? s.durationMs : null,
+      pauses: s.pauses.map(p => ({ startMs: p.startMs, endMs: p.endMs })),
+      files,
+      clocks: "startOffsetMs and pauses are ms on the take clock (0 = started, pauses included). Every file has its pauses removed. markers.json and transcript.json t are seconds of recorded time (pauses removed, = time in the files); tTakeMs on each marker is the take clock.",
+      sync: "All files start within a few ms (see startOffsetMs). Every camera file carries the same mic audio, delayed live to match Camera A (see audioSync). Audio-waveform sync lines the camera files up; a second camera with a different lag keeps that difference. The screen file has no audio: line it up with startOffsetMs.",
+      audioSync: final ? s.audioSyncInfo : null,
+      prompter: { mode: S.mode, lang: S.lang, wpm: S.wpm },
+      context: s.takePath ? { cursor: "cursor.json", events: "context.jsonl" } : null,
+      recorder: { name: "prompter-studio", version: VERSION, browser: (navigator.userAgent.match(/Chrome\/[\d.]+/) || [navigator.userAgent])[0] },
+    };
+  }
+
+  function writeSession(s, final) {
+    if (!s.dir && !final) return s.meta;
+    s.meta = s.meta.then(() => writeText(s.dir, "session.json", JSON.stringify(sessionMeta(s, final), null, 2), "application/json"))
+      .catch(err => warn("meta", `Saving session.json failed: ${err.name}`));
+    return s.meta;
   }
 
   function countdown() {
@@ -653,43 +1303,130 @@
     }, 1000);
   }
 
+  // Pause: every recorder pauses at once (the files skip the pause), the prompter holds, the helper logs it.
+  function pauseRecording() {
+    if (!recording || paused) return;
+    const now = performance.now();
+    for (const t of Object.values(session.tracks)) { try { if (t.mr.state === "recording") t.mr.pause(); } catch { /* track ended */ } }
+    paused = true;
+    session.pauses.push({ startMs: +(now - session.t0).toFixed(1), endMs: null });
+    session.hold = { playing, voiceHold };
+    playing = false; voiceHold = true;
+    mark("pause");
+    if (helper.take) helperSend({ cmd: "pause", at: epochMs(now) });
+    writeSession(session, false);
+    setRecUI(); updateSpeechPill();
+  }
+
+  function resumeRecording() {
+    if (!recording || !paused) return;
+    const now = performance.now();
+    session.pauses[session.pauses.length - 1].endMs = +(now - session.t0).toFixed(1);
+    for (const t of Object.values(session.tracks)) { try { if (t.mr.state === "paused") t.mr.resume(); } catch { /* track ended */ } }
+    paused = false;
+    ({ playing, voiceHold } = session.hold);
+    heardReset();
+    mark("resume");
+    if (helper.take) helperSend({ cmd: "resume", at: epochMs(now) });
+    writeSession(session, false);
+    setRecUI(); updateSpeechPill();
+  }
+
   async function stopRecording() {
     if (!recording) return;
+    const s = session;
     mark("stop");
+    const stopAt = performance.now();
+    if (paused) { s.pauses[s.pauses.length - 1].endMs = +(stopAt - s.t0).toFixed(1); paused = false; voiceHold = s.hold.voiceHold; }
+    s.durationMs = +(stopAt - s.t0).toFixed(1);
+    s.durationSec = +((s.durationMs - pausedMs()) / 1000).toFixed(2);
     recording = false; saving = true; setRecUI();
-    const duration = nowSec();
-    const tracks = Object.values(session.tracks);
+    const tracks = Object.values(s.tracks);
     for (const t of tracks) { try { if (t.mr.state !== "inactive") t.mr.stop(); } catch { /* ignore */ } }
     await Promise.all(tracks.map(t => Promise.race([t.done, new Promise(r => setTimeout(r, 4000))])));
-    for (const t of tracks) t.mr.stream.getAudioTracks().forEach(tr => tr.stop());   // mic copies made for this take
-    const audioSyncInfo = session.audioSync ? session.audioSync.info() : null;
-    if (session.audioSync) session.audioSync.stop();
-    const files = {};
+    for (const t of tracks) t.mr.stream.getAudioTracks().forEach(tr => tr.stop());   // mic and system-audio copies made for this take
+    s.audioSyncInfo = s.audioSync ? s.audioSync.info() : null;
+    if (s.audioSync) s.audioSync.stop();
     for (const t of tracks) {
       try {
-        const name = await t.sink.finish((i, n) => { $("statePill").textContent = `SAVING ${t.key} ${i}/${n}`; });
-        files[t.key] = { file: name, mime: t.mime, bytes: t.sink.bytes, device: t.label, startOffsetMs: t.startOffsetMs, video: t.video || null };
+        t.file = await t.sink.finish((i, n) => { $("statePill").textContent = `SAVING ${t.key} ${i}/${n}`; });
+        t.saved = true;
       } catch (err) { warn("save" + t.key, `Saving ${t.key} failed: ${err.message || err.name}. Leftover .part files can be joined with “Repair a crashed take”.`); }
     }
-    const dir = session.dir;
-    const meta = {
-      app: "Prompter Studio", version: VERSION, take: S.takeName || "", folder: session.folderName,
-      started: session.started.toISOString(), durationSec: +duration.toFixed(2), files,
-      sync: "All files start within a few ms (see startOffsetMs). Every file carries the same mic audio, delayed live to match Camera A (see audioSync). Audio-waveform sync lines the files up; a second camera with a different lag keeps that difference.",
-      audioSync: audioSyncInfo,
-      prompter: { mode: S.mode, lang: S.lang, wpm: S.wpm },
-    };
+    const dir = s.dir;
+    await writeSession(s, true);
     try {
-      await writeText(dir, "session.json", JSON.stringify(meta, null, 2), "application/json");
-      await writeText(dir, "markers.json", JSON.stringify(session.markers, null, 2), "application/json");
-      await writeText(dir, "markers.txt", session.markers.map(m => `${fmtTC(m.t)}  ${m.type.toUpperCase().padEnd(12)}  ${m.sentence ? "“" + m.sentence + "”" : ""}`).join("\n") + "\n");
-      await writeText(dir, "transcript.json", JSON.stringify(session.transcript, null, 2), "application/json");
+      await writeText(dir, "markers.json", JSON.stringify(s.markers, null, 2), "application/json");
+      await writeText(dir, "markers.txt", s.markers.map(m => `${fmtTC(m.t)}  ${m.type.toUpperCase().padEnd(12)}  ${m.sentence ? "“" + m.sentence + "”" : ""}`).join("\n") + "\n");
+      await writeText(dir, "transcript.json", JSON.stringify(s.transcript, null, 2), "application/json");
       await writeText(dir, "script.md", S.script);
     } catch (err) { warn("meta", `Saving the markers/transcript failed: ${err.name}`); }
+    // Every file is closed now: the helper writes cursor/context and runs the finish pass (transcript, uploads, link).
+    if (s.takePath && helper.take === s.takePath) {
+      helperCall({ cmd: "stop", at: epochMs(stopAt) })
+        .then(() => { setHelperState("ready"); if (helper.link) $("shareNote").textContent = "finishing (last upload, transcript)…"; })
+        .catch(err => warn("helper", `TakesHelper: ${err.message}`));
+    }
     saving = false; setRecUI();
     const total = tracks.reduce((a, t) => a + t.sink.bytes, 0);
-    toast(dir ? `✓ Saved ${fmtMB(total)} to ${rootDir.name}/${session.folderName}` : `✓ Saved ${fmtMB(total)} to Downloads`, 15000);
+    toast(dir ? `✓ Saved ${fmtMB(total)} to ${rootDir.name}/${s.folderName}` : `✓ Saved ${fmtMB(total)} to Downloads`, 15000);
+    if (activeQueueId) {
+      const q = queueItems.find(x => x.id === activeQueueId);
+      if (q && q.status !== "done") setQueueStatus(q.id, "done");
+    }
+    fetch("/api/takes/on-saved", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folder: s.folderName || "", title: S.takeName || "" }),
+    }).catch(() => {});
     playing = false; updateSpeechPill();
+  }
+
+  let cancelArmedAt = 0, cancelArmTimer = null;
+  function resetCancelArm() {
+    cancelArmedAt = 0;
+    clearTimeout(cancelArmTimer);
+    cancelArmTimer = null;
+    if ($("cancelBtn")) $("cancelBtn").textContent = "✕ Cancel take";
+  }
+
+  async function cancelRecording() {
+    if (!recording) return;
+    const now = performance.now();
+    if (now - cancelArmedAt > 3000) {
+      cancelArmedAt = now;
+      $("cancelBtn").textContent = "✕ Confirm cancel";
+      toast("Click Cancel again within 3 seconds to discard this take (nothing saved).", 3500);
+      clearTimeout(cancelArmTimer);
+      cancelArmTimer = setTimeout(resetCancelArm, 3100);
+      return;
+    }
+    resetCancelArm();
+    const s = session;
+    recording = false; paused = false; saving = true; setRecUI();
+    const tracks = Object.values(s.tracks);
+    for (const t of tracks) { try { if (t.mr.state !== "inactive") t.mr.stop(); } catch { /* ignore */ } }
+    await Promise.all(tracks.map(t => Promise.race([t.done, new Promise(r => setTimeout(r, 3000))])));
+    for (const t of tracks) t.mr.stream.getAudioTracks().forEach(tr => tr.stop());
+    if (s.audioSync) s.audioSync.stop();
+    if (rootDir && s.folderName) {
+      try { await rootDir.removeEntry(s.folderName, { recursive: true }); } catch { /* folder may not exist */ }
+    }
+    if (s.takePath && helper.take === s.takePath) {
+      helperCall({ cmd: "stop", cancelled: true, at: epochMs(performance.now()) })
+        .catch(() => {})
+        .finally(() => setHelperState("ready"));
+    }
+    session = null;
+    saving = false; playing = false; voiceHold = false;
+    curTok = 0;
+    follower.setCursor(0);
+    heardReset();
+    paintTo(0, true);
+    retarget(true);
+    setRecUI();
+    updateSpeechPill();
+    toast("✕ Take cancelled — nothing saved. Ready to record again.", 6000);
   }
 
   async function repairTake() {
@@ -714,17 +1451,29 @@
 
   function setRecUI() {
     $("statePill").className = "pill" + (recording ? " rec" : saving ? " saving" : "");
-    $("statePill").textContent = recording ? "● REC" : saving ? "SAVING…" : "READY";
-    $("recBtn").disabled = recording || saving;
+    $("statePill").textContent = recording ? (paused ? "❚❚ PAUSED" : "● REC") : saving ? "SAVING…" : starting ? `STARTING… ${startStep}` : "READY";
+    $("recBtn").disabled = recording || saving || starting;
+    $("pauseBtn").disabled = !recording;
+    $("pauseBtn").textContent = paused ? "▶ Resume" : "❚❚ Pause";
     $("stopBtn").disabled = !recording;
-    const d = pd(); if (d) d.getElementById("hud").classList.toggle("recording", recording);
+    if ($("cancelBtn")) {
+      $("cancelBtn").disabled = !recording;
+      if (!recording) resetCancelArm();
+    }
+    const d = pd(); if (d) d.getElementById("hud").classList.toggle("recording", recording && !paused);
   }
 
   // ---------------- markers ----------------
   function mark(type, extra) {
     const t = recording ? +nowSec().toFixed(2) : null;
     const m = Object.assign({ t, type, sentence: sentenceText(curTok), wordIndex: curTok }, extra || {});
-    if (recording && session) session.markers.push(m);
+    if (recording && session) {
+      m.tTakeMs = +takeMs().toFixed(1);
+      session.markers.push(m);
+      if (helper.take && !/^(start|stop|pause|resume)$/.test(type)) {
+        helperSend({ cmd: "marker", type, note: String(m.section || m.sentence || "").slice(0, 300), at: epochMs(session.t0 + m.tTakeMs) });
+      }
+    }
     const row = document.createElement("div");
     row.innerHTML = `${fmtTC(t)} <b>${type.toUpperCase()}</b> ${m.sentence ? "“" + m.sentence.slice(0, 70).replace(/</g, "&lt;") + (m.sentence.length > 70 ? "…" : "") + "”" : ""}`;
     const log = $("markerLog");
@@ -771,6 +1520,12 @@
     const tag = (e.target && e.target.tagName) || "";
     if (/^(TEXTAREA|INPUT|SELECT)$/.test(tag) && e.target.type !== "range" && e.target.type !== "checkbox") return;
     const k = e.key;
+    if (mirrorCheckResolve) {
+      if (k === " " || k === "Enter") { finishMirrorCheck(true); e.preventDefault(); e.stopPropagation(); return; }
+      if (k === "Escape" || k === "c" || k === "C") { finishMirrorCheck(false); e.preventDefault(); e.stopPropagation(); return; }
+    } else if (mirrorCheckActive && (k === "Escape" || k === "c" || k === "C")) {
+      showMirrorCheck(false); e.preventDefault(); e.stopPropagation(); return;
+    }
     let handled = true;
     if (k === "Enter" && e.shiftKey) {
       if (!recording) startRecording();
@@ -782,8 +1537,11 @@
       updateSpeechPill();
     } else if (k === "r" || k === "R") retake();
     else if (k === "k" || k === "K") mark("keep");
-    else if (k === "ArrowUp") gotoTok(e.shiftKey ? (curTok > 0 && M.tokens[curTok - 1] && startOf(curTok, "para") === curTok ? prevFlag(curTok, "para") : startOf(curTok, "para")) : (startOf(curTok, "sent") === curTok ? prevFlag(curTok, "sent") : startOf(curTok, "sent")));
+    else if ((k === "p" || k === "P") && recording) paused ? resumeRecording() : pauseRecording();
+    else if (k === "ArrowUp") gotoTok(e.shiftKey ? (curTok > 0 && M.tokens[curTok - 1] && startOf(curTok, "para") === curTok ? prevFlag(curTok, "para") : startOf(curTok, "para")) : (startOf(curTok, "sent") === curTok ? prevFlag(curTok, "sent") : startOf(curTok, "sent")), { fromScrollBack: true });
     else if (k === "ArrowDown") gotoTok(nextFlag(curTok, e.shiftKey ? "para" : "sent"));
+    else if (k === "PageUp") gotoTok(tops.length ? tokAtY(Math.max(0, centerY(curTok) - S.fontSize * 1.3 * 5)) : prevFlag(curTok, "para"), { fromScrollBack: true });
+    else if (k === "PageDown") gotoTok(tops.length ? tokAtY(Math.min(centerY(M.tokens.length), centerY(curTok) + S.fontSize * 1.3 * 5)) : nextFlag(curTok, "para"));
     else if (k === "ArrowLeft") { S.speed = Math.max(10, S.speed - 10); syncSpeed(); }
     else if (k === "ArrowRight") { S.speed = Math.min(300, S.speed + 10); syncSpeed(); }
     else if (/^[1-9]$/.test(k) && !e.metaKey && !e.ctrlKey) {
@@ -793,6 +1551,7 @@
     else if (k === "[") setFont(S.fontSize - 4);
     else if (k === "]") setFont(S.fontSize + 4);
     else if (k === "m" || k === "M") { S.mirror = !S.mirror; $("mirror").checked = S.mirror; save(); applyPrompterStyle(); }
+    else if ((k === "c" || k === "C") && !recording) { showMirrorCheck(!mirrorCheckActive ? "preview" : false); }
     else if (k === "f" || k === "F") {
       const doc = e.view ? e.view.document : document;
       if (doc !== document) { if (!doc.fullscreenElement) doc.documentElement.requestFullscreen().catch(() => {}); else doc.exitFullscreen(); }
@@ -816,6 +1575,11 @@
     $("timeLeft").textContent = total ? `~${fmtClock(left / (S.wpm || 150) * 60)} of script left` : "";
     const t = M.tokens[Math.min(curTok, total - 1)];
     $("sectionNow").textContent = t && t.sec >= 0 ? `Section: ${M.sections[t.sec].title}` : "";
+    const activeSec = t ? t.sec : -1;
+    const secBar = $("sectionBar");
+    if (secBar) {
+      for (const b of secBar.children) b.classList.toggle("on", +b.dataset.sec === activeSec);
+    }
     // live sentence
     if (total) {
       const s = startOf(Math.min(curTok, total - 1), "sent"), e = Math.min(nextFlag(s, "sent"), total);
@@ -845,7 +1609,16 @@
     ta.value = S.script;
     ta.addEventListener("input", () => { S.script = ta.value; save(); onScriptEdited(); });
     $("formatBtn").onclick = formatNow;
+    $("formatAiBtn").onclick = formatWithClaude;
     $("undoFormat").onclick = undoFormat;
+    $("queueRefresh").onclick = () => loadQueue(true);
+    $("queueShowDone").onchange = e => { queueShowDone = e.target.checked; renderQueue(); };
+    $("briefDoneBtn").onclick = () => {
+      const item = queueItems.find(x => x.id === activeQueueId);
+      if (item) setQueueStatus(item.id, item.status === "done" ? "pending" : "done");
+    };
+    $("briefCloseBtn").onclick = () => { activeQueueId = null; renderBrief(); renderQueue(); };
+    window.addEventListener("focus", loadQueue);
     $("spell").checked = S.spell; $("spell").onchange = e => { S.spell = e.target.checked; save(); };
     $("loadFile").onclick = () => $("fileInput").click();
     $("fileInput").onchange = async e => {
@@ -864,6 +1637,8 @@
     slider("readLine", "readLine", "lineVal", v => v + "%", () => applyPrompterStyle());
     slider("speed", "speed", "speedVal", v => String(v));
     $("mirror").checked = S.mirror; $("mirror").onchange = e => { S.mirror = e.target.checked; save(); applyPrompterStyle(); };
+    $("mirrorCheckOn").checked = S.mirrorCheck; $("mirrorCheckOn").onchange = e => { S.mirrorCheck = e.target.checked; save(); };
+    $("mirrorCheckBtn").onclick = () => { if (!recording) showMirrorCheck(mirrorCheckActive ? false : "preview"); };
     $("lang").value = S.lang; $("lang").onchange = e => { S.lang = e.target.value; save(); if (rec) { stopSpeech(); if (S.mode === "voice" && pw && !pw.closed) startSpeech(); } };
     $("onDevice").checked = S.onDevice; $("onDevice").onchange = e => { S.onDevice = e.target.checked; localFailed = false; save(); if (rec) { stopSpeech(); startSpeech(); } };
     document.querySelectorAll("#modeSeg button").forEach(b => (b.onclick = () => setMode(b.dataset.mode)));
@@ -873,10 +1648,17 @@
     $("takeName").value = S.takeName; $("takeName").oninput = e => { S.takeName = e.target.value; save(); };
     $("recBtn").onclick = startRecording;
     $("stopBtn").onclick = stopRecording;
+    $("cancelBtn").onclick = cancelRecording;
+    $("speechPill").onclick = () => restartSpeech("Restarted voice follow.");
+    $("pauseBtn").onclick = () => (paused ? resumeRecording() : pauseRecording());
+    $("screenOn").checked = S.screen; $("screenOn").onchange = e => { S.screen = e.target.checked; save(); showScreen(); };
+    $("pickScreen").onclick = async () => { if (recording) { toast("Stop recording before changing the screen."); return; } if (await pickScreen()) { S.screen = $("screenOn").checked = true; save(); showScreen(); } };
+    $("helperOn").checked = S.helper; $("helperOn").onchange = e => { S.helper = e.target.checked; save(); setHelperState(S.helper ? "ready" : "off"); showFolder(); };
+    $("copyLink").onclick = () => navigator.clipboard.writeText(helper.link).then(() => toast("Share link copied."), () => toast("Couldn't copy: select the link and copy it."));
     $("repairBtn").onclick = repairTake;
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", () => { if (audioCtx && audioCtx.state === "suspended") audioCtx.resume(); });
-    window.addEventListener("beforeunload", e => { if (recording) { e.preventDefault(); e.returnValue = ""; } });
+    window.addEventListener("beforeunload", e => { if (recording || saving) { e.preventDefault(); e.returnValue = ""; } });
     window.addEventListener("pagehide", () => { if (pw && !pw.closed) pw.close(); });
     navigator.mediaDevices && navigator.mediaDevices.addEventListener && navigator.mediaDevices.addEventListener("devicechange", () => { if (!recording && (camStreamA || micStream)) listDevices(); });
   }
@@ -885,6 +1667,8 @@
     bind();
     updateScriptStats();
     setMode(S.mode);
+    loadQueue();
+    setHelperState(S.helper ? "ready" : "off"); showScreen();
     rootDir = (await idbGet("rootDir")) || null; showFolder();
     if (!window.MediaRecorder || !window.showDirectoryPicker || !(window.SpeechRecognition || window.webkitSpeechRecognition)) {
       warn("browser", "Open this in Google Chrome on the Mac. Some features (folder saving, voice follow) are missing in this browser.");
@@ -903,7 +1687,8 @@
     window.__ps = {
       S, get M() { return M; }, get curTok() { return curTok; }, get recording() { return recording; }, get saving() { return saving; },
       get session() { return session; }, get follower() { return follower; }, get pw() { return pw; },
-      enableDevices, openPrompter, startRecording, formatNow, undoFormat, charsPerLine, stopRecording, setMode, retake, gotoTok, onKey,
+      get paused() { return paused; }, helper, pauseRecording, resumeRecording, pickScreen,
+      enableDevices, openPrompter, startRecording, formatNow, undoFormat, charsPerLine, stopRecording, setMode, retake, gotoTok, onKey, onSpeech, onWheel,
       useOPFS: async () => { rootDir = await navigator.storage.getDirectory(); showFolder(); },
       hear: text => { finalWords.push(...F.normalizePhrase(text)); feedHeard(); },
       warnings: () => [...warnMap.values()],
@@ -911,4 +1696,12 @@
   }
 
   init();
+})();
+
+// Framing grid over the camera previews (preview only; the recorded files are untouched). On by default.
+(() => {
+  const box = document.getElementById("guides"); if (!box) return;
+  const on = localStorage.getItem("ps.guides") !== "0";
+  box.checked = on; document.body.classList.toggle("guides", on);
+  box.addEventListener("change", () => { document.body.classList.toggle("guides", box.checked); localStorage.setItem("ps.guides", box.checked ? "1" : "0"); });
 })();

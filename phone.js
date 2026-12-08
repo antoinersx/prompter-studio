@@ -19,7 +19,13 @@
   function toast(msg, warn, ms = 4000) { const t = $("toast"); t.textContent = msg; t.className = warn ? "warn" : ""; t.style.display = "block"; clearTimeout(toastT); toastT = setTimeout(() => (t.style.display = "none"), ms); }
 
   // ---------- script model + prompter ----------
-  let M = window.ScriptModel.parse(S.script, F), follower = new F.Follower(M.norm), curTok = 0, doneUpTo = 0;
+  function makeFollower(m) {
+    const sentStarts = [];
+    for (const t of m.tokens) if (t.sent && t.normEnd > t.normStart) sentStarts.push(t.normStart);
+    const sectionStarts = m.sections.map(x => m.tokens[x.tok] ? m.tokens[x.tok].normStart : m.norm.length);
+    return new F.Follower(m.norm, { sentStarts, sectionStarts });
+  }
+  let M = window.ScriptModel.parse(S.script, F), follower = makeFollower(M), curTok = 0, doneUpTo = 0;
   let tops = [], heights = [], pos = 0, target = 0, playing = false, hold = false, counting = false, lastTs = 0;
   const box = $("script");
 
@@ -68,11 +74,31 @@
     doneUpTo = i;
   }
   function setTok(i) { i = clampTok(i); if (i !== curTok || doneUpTo !== i) { curTok = i; paint(i, false); } }
-  function snap() { target = pos = centerY(curTok); }
+  function smoothTargetY(i) {
+    if (!M.tokens.length || !tops.length) return 0;
+    if (i >= M.tokens.length) return centerY(M.tokens.length);
+    const y0 = centerY(i), rowTop = tops[i];
+    let lo = i, hi = i;
+    while (lo > 0 && tops[lo - 1] === rowTop) lo--;
+    while (hi + 1 < M.tokens.length && tops[hi + 1] === rowTop) hi++;
+    const nextY = hi + 1 < M.tokens.length ? centerY(hi + 1) : y0;
+    const count = hi - lo + 1;
+    return y0 + (nextY - y0) * (count > 1 ? (i - lo) / count : 0);
+  }
+  let scrollVel = 0, manualGlideUntil = 0;
+  function snap() { target = pos = (S.mode === "voice" ? smoothTargetY(curTok) : centerY(curTok)); scrollVel = 0; }
   function gotoTok(i) {
+    const prevNorm = follower.cursor;
     i = clampTok(i);
-    if (S.mode === "voice") { follower.setCursor(M.tokens[i] ? M.tokens[i].normStart : M.norm.length); heard = []; interim = []; }
-    setTok(i); paint(i, true); target = centerY(i); if (S.mode === "manual") pos = target;
+    if (S.mode === "voice") {
+      const nextNorm = M.tokens[i] ? M.tokens[i].normStart : M.norm.length;
+      follower.setCursor(nextNorm);
+      heardReset({ manual: true, jumpedBack: nextNorm < prevNorm, prevNorm });
+      manualGlideUntil = performance.now() + 500;
+    }
+    setTok(i); paint(i, true);
+    target = S.mode === "voice" ? smoothTargetY(i) : centerY(i);
+    if (S.mode === "manual") { pos = target; scrollVel = 0; }
   }
   const startOf = (i, f) => { for (let k = Math.min(i, M.tokens.length - 1); k >= 0; k--) if (M.tokens[k][f]) return k; return 0; };
   const nextFlag = (i, f) => { for (let k = i + 1; k < M.tokens.length; k++) if (M.tokens[k][f]) return k; return M.tokens.length; };
@@ -85,15 +111,23 @@
     if (S.mode === "manual") {
       if (playing && !counting && !dragging) pos += S.speed * (S.font / 40) * dt;
       pos = Math.max(0, Math.min(pos, centerY(M.tokens.length)));
+      scrollVel = 0;
       if (!dragging) setTok(tokAtY(pos));
-    } else if (!dragging) pos += (target - pos) * Math.min(1, dt * 7);
-    box.style.transform = `translate3d(0, ${(readY - pos).toFixed(1)}px, 0)`;
+    } else if (!dragging && dt > 0) {
+      const w = performance.now() < manualGlideUntil ? 16 : 5.5;
+      const diff = pos - target;
+      const exp = Math.exp(-w * dt);
+      const nextPos = target + (diff + (scrollVel + w * diff) * dt) * exp;
+      scrollVel = (scrollVel - (scrollVel + w * diff) * w * dt) * exp;
+      pos = nextPos;
+    }
+    box.style.transform = `translate3d(0, ${(readY - pos).toFixed(2)}px, 0)`;
     requestAnimationFrame(loop);
   }
 
   // drag the text to scroll back / forward
   let dragging = false, dragY = 0, dragPos = 0, moved = false;
-  $("prompter").addEventListener("pointerdown", e => { dragging = true; moved = false; dragY = e.clientY; dragPos = pos; });
+  $("prompter").addEventListener("pointerdown", e => { dragging = true; moved = false; dragY = e.clientY; dragPos = pos; scrollVel = 0; });
   window.addEventListener("pointermove", e => { if (!dragging) return; const dy = e.clientY - dragY; if (Math.abs(dy) > 8) moved = true; if (moved) pos = Math.max(0, dragPos - dy * (S.mirror ? 1 : 1)); });
   window.addEventListener("pointerup", () => {
     if (!dragging) return; dragging = false;
@@ -103,37 +137,81 @@
 
   // ---------- voice follow ----------
   let rec = null, wantSpeech = false, heard = [], interim = [], lastHeard = 0, speechOn = false;
+  let recSeenWords = new Map(), recCutWords = new Map(), navIgnoreUntil = 0, avoidNorm = -1, avoidUntil = 0;
+  function stripCutPrefix(words, cutWords) {
+    if (!cutWords || !cutWords.length) return words;
+    let k = 0;
+    while (k < cutWords.length && k < words.length && F.same(words[k], cutWords[k])) k++;
+    return k > 0 ? words.slice(k) : words;
+  }
+  function heardReset(opts) {
+    heard = []; interim = [];
+    for (const [idx, w] of recSeenWords) recCutWords.set(idx, w.slice());
+    if (opts && opts.manual && opts.jumpedBack) {
+      const t = performance.now();
+      navIgnoreUntil = t + 250;
+      if (t >= avoidUntil || avoidNorm < 0) avoidNorm = typeof opts.prevNorm === "number" ? opts.prevNorm : -1;
+      avoidUntil = t + 2500;
+    } else if (opts && opts.manual) {
+      navIgnoreUntil = performance.now() + 150;
+      avoidNorm = -1; avoidUntil = 0;
+    } else {
+      navIgnoreUntil = 0; avoidNorm = -1; avoidUntil = 0;
+    }
+  }
   function startSpeech() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SR) { toast("This browser has no speech recognition. Use Manual scroll (Safari on iPhone needs Siri/Dictation turned on).", true, 6000); return; }
     wantSpeech = true; if (rec) return;
+    recSeenWords.clear(); recCutWords.clear();
     const r = new SR(); r.continuous = true; r.interimResults = true; r.lang = S.lang;
-    r.onstart = () => { speechOn = true; };
+    r.onstart = () => { if (rec !== r) return; speechOn = true; };
     r.onresult = e => {
+      if (rec !== r) return;
+      const t = performance.now(), ignoring = t < navIgnoreUntil;
       const tmp = [];
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const res = e.results[i], words = F.normalizePhrase(res[0].transcript);
-        if (res.isFinal) { heard.push(...words); if (recording) take.transcript.push({ t: +now().toFixed(2), text: res[0].transcript.trim() }); }
-        else tmp.push(...words);
+        recSeenWords.set(i, words);
+        if (res.isFinal) {
+          if (recording) take.transcript.push({ t: +now().toFixed(2), text: res[0].transcript.trim() });
+          if (!ignoring) {
+            const fresh = stripCutPrefix(words, recCutWords.get(i));
+            if (fresh.length) heard.push(...fresh);
+          }
+          recSeenWords.delete(i); recCutWords.delete(i);
+        } else if (ignoring) {
+          recCutWords.set(i, words.slice());
+        } else {
+          const fresh = stripCutPrefix(words, recCutWords.get(i));
+          if (fresh.length) tmp.push(...fresh);
+        }
       }
       if (heard.length > 60) heard = heard.slice(-60);
-      interim = tmp; lastHeard = performance.now(); feed();
+      interim = tmp; lastHeard = t; if (!ignoring) feed();
     };
     r.onerror = e => {
+      if (rec !== r) return;
       if (e.error === "no-speech" || e.error === "aborted") return;
       if (e.error === "not-allowed" || e.error === "service-not-allowed") toast("Speech recognition isn't allowed. On iPhone: Settings › Siri › turn on Siri or Dictation, then reload. Manual scroll still works.", true, 7000);
       else if (e.error === "audio-capture") toast("Voice follow can't hear the mic on this phone while the camera records. Switch to Manual scroll.", true, 7000);
       else if (e.error === "network") toast("Voice follow needs an internet connection here. Manual scroll still works.", true, 6000);
     };
-    r.onend = () => { rec = null; speechOn = false; if (wantSpeech && S.mode === "voice") setTimeout(() => { if (wantSpeech && !rec) startSpeech(); }, 200); };
+    r.onend = () => { if (rec !== r) return; rec = null; speechOn = false; if (wantSpeech && S.mode === "voice") setTimeout(() => { if (wantSpeech && !rec) startSpeech(); }, 200); };
     rec = r; try { r.start(); } catch { /* already started */ }
   }
-  function stopSpeech() { wantSpeech = false; if (rec) { try { rec.abort(); } catch { /* ignore */ } } rec = null; speechOn = false; }
+  function stopSpeech() {
+    wantSpeech = false;
+    const old = rec; rec = null; speechOn = false;
+    if (old) { old.onstart = old.onresult = old.onerror = old.onend = null; try { old.abort(); } catch { /* ignore */ } }
+  }
   function feed() {
     if (hold || S.mode !== "voice" || counting) return;
-    const ev = follower.update(heard.concat(interim).slice(-16)); if (!ev) return;
+    const activeAvoid = performance.now() < avoidUntil ? avoidNorm : -1;
+    const ev = follower.update(heard.concat(interim).slice(-16), { avoidNorm: activeAvoid }); if (!ev) return;
+    if (ev.type === "advance" && avoidUntil) { avoidNorm = -1; avoidUntil = 0; }
     const t = ev.to >= M.norm.length ? M.tokens.length : M.normTok[ev.to];
-    setTok(t); target = centerY(curTok);
+    setTok(t); target = smoothTargetY(curTok);
     if (ev.type === "resay") mark("re-say", { auto: true }); else if (ev.type === "skip") mark("skip-ahead", { auto: true });
   }
 
@@ -251,7 +329,7 @@
   function setMode(m) {
     S.mode = m; save(); playing = false; hold = false;
     segOn("mode", m);
-    if (m === "voice") { follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); heard = []; interim = []; startSpeech(); } else stopSpeech();
+    if (m === "voice") { follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); heardReset(false); startSpeech(); } else stopSpeech();
     paint(curTok, true); snap(); updateHud();
   }
   function updateHud() {
@@ -267,7 +345,7 @@
   function openSheet(id) { document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("open", s.id === id)); }
   function closeSheets() { document.querySelectorAll(".sheet").forEach(s => s.classList.remove("open")); }
   function segOn(id, v) { document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle("on", b.dataset.v === v)); }
-  function reparse() { const keep = curTok; M = window.ScriptModel.parse(S.script, F); follower = new F.Follower(M.norm); curTok = clampTok(keep); follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); render(); }
+  function reparse() { const keep = curTok; M = window.ScriptModel.parse(S.script, F); follower = makeFollower(M); curTok = clampTok(keep); follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); render(); }
   const undo = [];
   function charsPerLine() {
     const probe = document.createElement("span"); probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";

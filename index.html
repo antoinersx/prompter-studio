@@ -43,6 +43,15 @@
   .cam .tag { position: absolute; left: 8px; top: 6px; font: 600 11px var(--mono); background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 4px; }
   .cam .res { position: absolute; right: 8px; bottom: 6px; font: 11px var(--mono); background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 4px; color: var(--dim); }
   .cam.bad { border-color: var(--rec); box-shadow: 0 0 0 2px var(--rec) inset; }
+  /* framing grid: thirds, centre line and a head target, drawn over the preview only (never recorded) */
+  .cam .guide { position: absolute; inset: 0; pointer-events: none; display: none;
+    background:
+      linear-gradient(to right, transparent calc(50% - 1px), rgba(255,220,60,.9) calc(50% - 1px), rgba(255,220,60,.9) calc(50% + 1px), transparent calc(50% + 1px)),
+      linear-gradient(to right, transparent calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% + .5px), transparent calc(66.666% + .5px)),
+      linear-gradient(to bottom, transparent calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% - .5px), rgba(255,255,255,.45) calc(33.333% + .5px), transparent calc(33.333% + .5px), transparent calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% - .5px), rgba(255,255,255,.45) calc(66.666% + .5px), transparent calc(66.666% + .5px)); }
+  .cam .guide::after { content: ""; position: absolute; left: 50%; top: 36%; width: 20%; aspect-ratio: 3/4; transform: translate(-50%, -50%);
+    border: 2px dashed rgba(255,220,60,.9); border-radius: 50%; }
+  body.guides .cam .guide { display: block; }
   .meter { height: 8px; background: #0b0c0e; border-radius: 4px; overflow: hidden; border: 1px solid var(--line); margin-top: 6px; }
   .meter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), var(--warn) 75%, var(--rec)); transition: width 60ms linear; }
   .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
@@ -73,6 +82,30 @@
   .speechdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #333; margin-right: 6px; vertical-align: middle; }
   .speechdot.on { background: var(--ok); }
   .speechdot.heard { background: var(--accent); }
+  .secbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .secbar:empty { display: none; }
+  .secbar button { padding: 4px 9px; font-size: 12px; border-radius: 999px; background: #1e2128; border-color: var(--line); color: var(--dim); }
+  .secbar button.on { background: var(--accent); border-color: var(--accent); color: #111; }
+  .qhead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .qhead h2 { margin: 0; }
+  .qlist { display: flex; flex-direction: column; gap: 6px; max-height: 185px; overflow: auto; }
+  .qitem { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: #101114; border: 1px solid var(--line); border-radius: 7px; }
+  .qitem.active { border-color: var(--accent); }
+  .qitem.done { opacity: .55; }
+  .qmeta { flex: 1; min-width: 0; }
+  .qtitle { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qproj { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 999px; background: #262932; color: var(--accent); flex-shrink: 0; }
+  .qfmt { font: 600 10px var(--mono); text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 999px; background: #1e2a38; color: #7cb7ff; flex-shrink: 0; }
+  .qbrief { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .qitem button { padding: 4px 9px; font-size: 12px; flex-shrink: 0; }
+  .briefbar { display: none; background: #1d1a10; border: 1px solid #4a3d14; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .briefbar.show { display: block; }
+  .briefbar .bhead { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .briefbar .btitle { font-size: 13px; font-weight: 700; color: var(--text); flex: 1; }
+  .briefbar .bbody { font-size: 13px; color: #e8dbb0; line-height: 1.45; white-space: pre-wrap; }
+  .briefbar .blink { display: inline-block; margin-top: 6px; font: 12px var(--mono); color: #7cb7ff; text-decoration: none; }
+  .briefbar .blink:hover { text-decoration: underline; }
+  .briefbar button { padding: 3px 8px; font-size: 11px; }
   @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -82,15 +115,39 @@
   <span id="statePill" class="pill">READY</span>
   <span class="clock" id="clock">00:00</span>
   <span class="pill" id="sizePill" title="Recorded so far">0 MB</span>
+  <span class="pill" id="helperPill" title="TakesHelper: cursor, screen context, live upload and share link">HELPER OFF</span>
   <span class="grow"></span>
   <span class="pill" id="modePill">MANUAL</span>
-  <span class="pill" id="speechPill"><span class="speechdot" id="speechDot"></span>voice off</span>
+  <span class="pill" id="speechPill" style="cursor:pointer" title="Click to restart voice follow if Chrome speech stalls"><span class="speechdot" id="speechDot"></span>voice off</span>
 </header>
 
 <main>
   <div class="col">
+    <section id="queueSec">
+      <div class="qhead">
+        <h2>Recording Queue</h2>
+        <span class="pill" id="queueCount">0</span>
+        <span class="grow"></span>
+        <label class="check" style="font-size:12px"><input type="checkbox" id="queueShowDone"> Show done</label>
+        <button id="queueRefresh" style="padding:4px 9px;font-size:12px" title="Reload preloaded scripts">↻ Refresh</button>
+      </div>
+      <div class="qlist" id="queueList"></div>
+      <div class="hint" id="queueHint">Drop .json or .md scripts into <code>~/.prompter-studio/queue/</code> or POST to <code>/api/queue</code> to preload shoots.</div>
+    </section>
+
     <section>
       <h2>Script</h2>
+      <div class="briefbar" id="briefBanner">
+        <div class="bhead">
+          <span class="qproj" id="briefProj"></span>
+          <span class="qfmt" id="briefFmt" style="display:none"></span>
+          <span class="btitle" id="briefTitle"></span>
+          <button id="briefDoneBtn" type="button">✓ Mark done</button>
+          <button id="briefCloseBtn" type="button" title="Hide brief">×</button>
+        </div>
+        <div class="bbody" id="briefBody"></div>
+        <a class="blink" id="briefLink" href="#" target="_blank" rel="noopener" style="display:none"></a>
+      </div>
       <textarea id="script" spellcheck="false" placeholder="Paste your script here.
 
 Blank line = new paragraph.
@@ -109,7 +166,8 @@ Then click ✨ Format for prompter."></textarea>
         <span id="sectionCount">0 sections</span>
       </div>
       <div class="row" style="margin-top:10px">
-        <button id="formatBtn" class="primary" title="Breaks lines at natural phrases sized to your prompter, spells out numbers, removes markdown">✨ Format for prompter</button>
+        <button id="formatBtn" class="primary" title="Fast local formatter: breaks lines at natural phrases sized to your prompter, spells out numbers, removes markdown">✨ Format</button>
+        <button id="formatAiBtn" title="Uses your local logged-in Claude CLI to clean messy raw scripts into natural teleprompter lines">🤖 Format with Claude</button>
         <button id="undoFormat" disabled>Undo</button>
         <label class="check"><input type="checkbox" id="spell"> Spell out numbers &amp; symbols</label>
       </div>
@@ -127,6 +185,7 @@ Then click ✨ Format for prompter."></textarea>
       <div id="warnings"></div>
       <div class="now" id="nowLine"><span class="said">Open the prompter to start.</span></div>
       <div class="stats"><span id="progress">0%</span><span id="timeLeft"></span><span id="sectionNow"></span></div>
+      <div class="secbar" id="sectionBar"></div>
     </section>
 
     <section>
@@ -148,9 +207,10 @@ Then click ✨ Format for prompter."></textarea>
         <div><label>Microphone</label><select id="mic"></select></div>
       </div>
       <div class="cams" style="margin-top:10px">
-        <div class="cam" id="boxA"><video id="prevA" muted playsinline autoplay></video><span class="tag">A</span><span class="res" id="resA"></span></div>
-        <div class="cam" id="boxB"><video id="prevB" muted playsinline autoplay></video><span class="tag">B</span><span class="res" id="resB"></span></div>
+        <div class="cam" id="boxA"><video id="prevA" muted playsinline autoplay></video><i class="guide"></i><span class="tag">A</span><span class="res" id="resA"></span></div>
+        <div class="cam" id="boxB"><video id="prevB" muted playsinline autoplay></video><i class="guide"></i><span class="tag">B</span><span class="res" id="resB"></span></div>
       </div>
+      <label class="hint" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="guides" style="width:auto"> Framing grid: keep your head in the dashed oval, nose on the yellow line (not recorded)</label>
       <div class="meter"><i id="meter"></i></div>
       <div class="grid3" style="margin-top:10px">
         <div><label>Resolution</label><select id="res"><option value="1920x1080">1080p</option><option value="3840x2160">4K (if camera supports)</option><option value="1280x720">720p</option></select></div>
@@ -166,6 +226,7 @@ Then click ✨ Format for prompter."></textarea>
         <div class="seg" id="modeSeg"><button data-mode="voice">Voice follow</button><button data-mode="manual">Manual scroll</button></div>
         <button id="openPrompter" class="primary">Open prompter window</button>
         <button id="placePrompter" title="Uses Chrome's window placement permission to put the prompter on the smallest screen">Put on prompter screen</button>
+        <button id="mirrorCheckBtn" title="Show mirrored Camera A + center guide on the prompter (key C)">🪞 Mirror check</button>
       </div>
       <div class="grid2">
         <div><label>Text size <span id="fontVal"></span></label><input type="range" id="fontSize" min="28" max="120" value="60"></div>
@@ -175,6 +236,7 @@ Then click ✨ Format for prompter."></textarea>
       </div>
       <div class="row" style="margin-top:10px">
         <label class="check"><input type="checkbox" id="mirror"> Mirror text</label>
+        <label class="check" title="Shows mirrored Camera A + center guide on the prompter when you click Start so you can check hair & framing before 3-2-1"><input type="checkbox" id="mirrorCheckOn"> Mirror check before start</label>
         <div><label>Speech language</label><select id="lang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr-FR">Français</option></select></div>
         <label class="check" title="Chrome's on-device speech, when your Chrome version has it. Falls back to Chrome's online speech if not."><input type="checkbox" id="onDevice"> On-device speech</label>
       </div>
@@ -186,15 +248,29 @@ Then click ✨ Format for prompter."></textarea>
         <button id="pickFolder">Choose recordings folder</button>
         <div class="folder" id="folderLabel">No folder chosen: files will download when you stop.</div>
       </div>
-      <div class="row" style="margin-bottom:12px">
+      <div class="row" style="margin-bottom:10px">
         <div><label>Take name</label><input type="text" id="takeName" placeholder="e.g. memecoin-strategy"></div>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="check"><input type="checkbox" id="screenOn"> Record the screen</label>
+        <button id="pickScreen" title="Chrome asks which screen to share; it stays shared between takes until you stop sharing">Choose screen…</button>
+        <div class="folder" id="screenLabel"></div>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <label class="check" title="Needs TakesHelper (menu bar) and ~/Movies/Takes as the recordings folder"><input type="checkbox" id="helperOn"> TakesHelper: cursor, screen context, upload while recording, share link</label>
       </div>
       <div class="bigbtns">
         <button id="recBtn" class="danger">● Start recording</button>
+        <button id="pauseBtn" disabled>❚❚ Pause</button>
         <button id="stopBtn" disabled>■ Stop and save</button>
+        <button id="cancelBtn" disabled title="Discard this take without saving or marking the script done">✕ Cancel take</button>
         <button id="repairBtn" title="Joins leftover .part files if Chrome or the Mac crashed mid-take">Repair a crashed take</button>
       </div>
-      <div class="hint">Each take saves camA, camB and a separate mic file, plus markers, transcript and the script, in its own folder.</div>
+      <div class="row" id="shareRow" hidden style="margin-top:10px">
+        <div class="folder">Share link: <b id="shareLink"></b> · <span id="shareNote"></span></div>
+        <button id="copyLink">Copy</button>
+      </div>
+      <div class="hint">Each take saves camA, camB, a separate mic file and (optionally) the screen and system audio, plus markers, transcript and the script, in its own folder.</div>
     </section>
 
     <section>
@@ -203,12 +279,14 @@ Then click ✨ Format for prompter."></textarea>
         <kbd>Space</kbd><span>Manual: pause / resume scroll. Voice: hold / release (freeze while you riff)</span>
         <kbd>R</kbd><span>Retake: back to start of this sentence + bad-take marker (press twice = sentence before)</span>
         <kbd>K</kbd><span>Keep: mark a joke or ad-lib you liked</span>
+        <kbd>P</kbd><span>Pause / resume recording (every file skips the pause)</span>
         <kbd>↑ / ↓</kbd><span>Previous / next sentence &nbsp;·&nbsp; with Shift: paragraph</span>
         <kbd>← / →</kbd><span>Manual speed slower / faster</span>
         <kbd>1 – 9</kbd><span>Jump to section</span>
         <kbd>V</kbd><span>Switch voice follow / manual</span>
         <kbd>[ / ]</kbd><span>Text smaller / bigger</span>
         <kbd>M</kbd><span>Mirror text</span>
+        <kbd>C</kbd><span>Mirror camera framing check on prompter</span>
         <kbd>F</kbd><span>Full screen (press it inside the prompter window)</span>
         <kbd>Shift+Enter</kbd><span>Start recording · press twice within 2 s to stop</span>
       </div>
