@@ -68,7 +68,8 @@
   let follower = makeFollower(M);
   let curTok = 0;
 
-  function parseScript(text) { return window.ScriptModel.parse(text, F); }
+  function normOpts() { return { pinyin: /^zh/i.test(S.lang || "") }; }
+  function parseScript(text) { return window.ScriptModel.parse(text, F, normOpts()); }
 
   function tokForNorm(n) { return n >= M.norm.length ? M.tokens.length : M.normTok[n]; }
   function clampTok(i) { return Math.max(0, Math.min(M.tokens.length, i)); }
@@ -660,7 +661,7 @@
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const res = e.results[i];
       const text = res[0].transcript;
-      const words = F.normalizePhrase(text);
+      const words = F.normalizePhrase(text, normOpts());
       recSeenWords.set(i, words);
       if (res.isFinal) {
         if (recording && !paused && text.trim()) session.transcript.push({ t: +nowSec().toFixed(2), text: text.trim() });
@@ -1639,7 +1640,7 @@
     $("mirror").checked = S.mirror; $("mirror").onchange = e => { S.mirror = e.target.checked; save(); applyPrompterStyle(); };
     $("mirrorCheckOn").checked = S.mirrorCheck; $("mirrorCheckOn").onchange = e => { S.mirrorCheck = e.target.checked; save(); };
     $("mirrorCheckBtn").onclick = () => { if (!recording) showMirrorCheck(mirrorCheckActive ? false : "preview"); };
-    $("lang").value = S.lang; $("lang").onchange = e => { S.lang = e.target.value; save(); if (rec) { stopSpeech(); if (S.mode === "voice" && pw && !pw.closed) startSpeech(); } };
+    $("lang").value = S.lang; $("lang").onchange = e => { S.lang = e.target.value; save(); onScriptEdited(); if (rec) { stopSpeech(); if (S.mode === "voice" && pw && !pw.closed) startSpeech(); } };
     $("onDevice").checked = S.onDevice; $("onDevice").onchange = e => { S.onDevice = e.target.checked; localFailed = false; save(); if (rec) { stopSpeech(); startSpeech(); } };
     document.querySelectorAll("#modeSeg button").forEach(b => (b.onclick = () => setMode(b.dataset.mode)));
     $("openPrompter").onclick = () => openPrompter();

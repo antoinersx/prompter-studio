@@ -54,21 +54,112 @@
     return s.normalize("NFD").replace(/[̀-ͯ]/g, "");
   }
 
+  const PM = (typeof window !== "undefined" && window.PinyinMap) ||
+    (typeof require === "function" ? (() => { try { return require("./pinyin-map.js"); } catch { return null; } })() : null);
+
+  const PINYIN_TONE_RE = /[āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]/i;
+  const CJK_RE = /[\u4e00-\u9fff]/;
+  const ZH_DIGITS = ["ling", "yi", "er", "san", "si", "wu", "liu", "qi", "ba", "jiu"];
+
+  function intToZhPinyin(n) {
+    if (n === 0) return ["ling"];
+    if (n >= 1e9) return String(n).split("").map(d => ZH_DIGITS[+d]);
+    const out = [];
+    const under10000 = x => {
+      const r = [];
+      const units = [[1000, "qian"], [100, "bai"], [10, "shi"]];
+      let needZero = false;
+      for (const [v, name] of units) {
+        if (x >= v) {
+          const d = Math.floor(x / v);
+          if (needZero && r.length) r.push("ling");
+          if (!(v === 10 && d === 1 && !r.length)) r.push(ZH_DIGITS[d]);
+          r.push(name);
+          x %= v;
+          needZero = false;
+        } else if (r.length) needZero = true;
+      }
+      if (x > 0) { if (needZero) r.push("ling"); r.push(ZH_DIGITS[x]); }
+      return r;
+    };
+    if (n >= 1e8) { out.push(...under10000(Math.floor(n / 1e8)), "yi"); n %= 1e8; }
+    if (n >= 1e4) { out.push(...under10000(Math.floor(n / 1e4)), "wan"); n %= 1e4; }
+    if (n > 0) out.push(...under10000(n));
+    return out;
+  }
+
+  function numberToZhPinyin(tok) {
+    const m = tok.match(/^(\d[\d,]*)(?:\.(\d+))?(%)?$/);
+    if (!m) return null;
+    const intPart = parseInt(m[1].replace(/,/g, ""), 10);
+    if (!isFinite(intPart)) return null;
+    const out = m[3] ? ["bai", "fen", "zhi", ...intToZhPinyin(intPart)] : intToZhPinyin(intPart);
+    if (m[2]) out.push("dian", ...m[2].split("").map(d => ZH_DIGITS[+d]));
+    return out;
+  }
+
+  /** Split a lowercase ASCII string into valid Mandarin Pinyin syllables (fewest syllables), or null. */
+  function splitPinyin(w) {
+    if (!PM || !w) return null;
+    const syls = PM.syllables;
+    if (syls.has(w)) return [w];
+    const n = w.length;
+    const dp = new Array(n + 1).fill(null);
+    dp[0] = [];
+    for (let i = 0; i < n; i++) {
+      if (!dp[i]) continue;
+      for (let len = 6; len >= 1; len--) {
+        if (i + len > n) continue;
+        const sub = w.slice(i, i + len);
+        if (syls.has(sub)) {
+          const cand = dp[i].concat(sub);
+          if (!dp[i + len] || cand.length < dp[i + len].length) dp[i + len] = cand;
+        }
+      }
+    }
+    return dp[n];
+  }
+
   /** One raw token (as displayed) -> array of normalized words (may be empty). */
-  function normalizeToken(raw) {
-    let t = stripAccents(String(raw).toLowerCase());
+  function normalizeToken(raw, opts) {
+    const str = String(raw);
+    const usePinyin = !!(opts && opts.pinyin) || PINYIN_TONE_RE.test(str);
+    // Split out any Hanzi characters first (e.g. Chrome zh-CN speech output "你好Bitcoin")
+    if (PM && CJK_RE.test(str)) {
+      const out = [];
+      let buf = "";
+      const flush = () => { if (buf) { out.push(...normalizeToken(buf, { pinyin: true })); buf = ""; } };
+      for (const ch of str) {
+        if (PM.map[ch]) { flush(); out.push(PM.map[ch]); }
+        else buf += ch;
+      }
+      flush();
+      return out;
+    }
+    let t = stripAccents(str.toLowerCase());
     t = t.replace(/[’‘`]/g, "'");
     const out = [];
     for (let part of t.split(/[-–—/]+/)) {
       part = part.replace(/^[^a-z0-9$]+|[^a-z0-9%]+$/g, "");   // trim punctuation
       part = part.replace(/^\$/, "");
       if (!part) continue;
-      const num = numberToWords(part);
+      const num = usePinyin ? numberToZhPinyin(part) : numberToWords(part);
       if (num) { out.push(...num); continue; }
       const mk = part.match(/^(\d+(?:\.\d+)?)(k|m|b)$/);        // 65k
-      if (mk) {
+      if (mk && !usePinyin) {
         const n = numberToWords(mk[1]);
         if (n) { out.push(...n, { k: "thousand", m: "million", b: "billion" }[mk[2]]); continue; }
+      }
+      if (usePinyin) {
+        // Apostrophes in Pinyin separate syllables (e.g. xi'an -> xi, an)
+        for (const piece of part.split("'")) {
+          const w = piece.replace(/[^a-z0-9]/g, "");
+          if (!w) continue;
+          const sp = splitPinyin(w);
+          if (sp) out.push(...sp);
+          else out.push(w);
+        }
+        continue;
       }
       const w = part.replace(/'/g, "").replace(/[^a-z0-9]/g, "");
       if (w) out.push(w);
@@ -77,8 +168,8 @@
   }
 
   /** A phrase (recognizer output) -> normalized words. */
-  function normalizePhrase(text) {
-    return String(text).split(/\s+/).flatMap(normalizeToken);
+  function normalizePhrase(text, opts) {
+    return String(text).split(/\s+/).flatMap(tok => normalizeToken(tok, opts));
   }
 
   const STOP = new Set(("a an the and or but if so of to in on at by for from with as is are was were be been " +
