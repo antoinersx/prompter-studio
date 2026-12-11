@@ -141,7 +141,7 @@
     <label class="l">Reading line <span id="rlv"></span></label><input type="range" id="rl" min="10" max="60">
     <div class="row"><label><input type="checkbox" id="mirror"> Mirror text</label></div>
     <label class="l">Speech language</label>
-    <select id="lang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr-FR">Français</option></select>
+    <select id="lang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr-FR">Français</option><option value="zh-CN">中文 (Mandarin / Pinyin)</option></select>
     <div class="row" style="margin-top:14px"><button class="btn primary grow" id="bDone">Done</button></div>
     <p class="hint">Keyboard and Bluetooth remotes: Space pause/hold · R or Page Up retake · K keep · ↑/↓ or Page Down sentence · Shift+Enter record.</p>
   </div>
@@ -167,6 +167,7 @@
   </div>
 </div>
 
+<script src="pinyin-map.js"></script>
 <script src="follow.js"></script>
 <script src="format.js"></script>
 <script src="parse.js"></script>

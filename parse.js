@@ -8,7 +8,7 @@
  */
 (function () {
   "use strict";
-  function parse(text, F) {
+  function parse(text, F, opts) {
     F = F || window.Follow;
     const tokens = [], norm = [], normTok = [], sections = [], blocks = [];
     let para = null, sentNext = true, inCue = false, inEm = false;
@@ -32,7 +32,7 @@
           if (opens && !closes) inEm = true; else if (closes) inEm = false;
           raw = raw.replace(/\*/g, "") || raw;
         }
-        const nw = cue ? [] : F.normalizeToken(raw);
+        const nw = cue ? [] : F.normalizeToken(raw, opts);
         tokens.push({ raw, i, cue, em, normStart: norm.length, normEnd: norm.length + nw.length, sent: !cue && sentNext, para: para.length === 0, br: firstInLine && para.length > 0, sec: sections.length - 1, el: null });
         for (const w of nw) { norm.push(w); normTok.push(i); }
         para.push(i);

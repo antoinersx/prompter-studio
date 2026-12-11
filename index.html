@@ -237,7 +237,7 @@ Then click ✨ Format for prompter."></textarea>
       <div class="row" style="margin-top:10px">
         <label class="check"><input type="checkbox" id="mirror"> Mirror text</label>
         <label class="check" title="Shows mirrored Camera A + center guide on the prompter when you click Start so you can check hair & framing before 3-2-1"><input type="checkbox" id="mirrorCheckOn"> Mirror check before start</label>
-        <div><label>Speech language</label><select id="lang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr-FR">Français</option></select></div>
+        <div><label>Speech language</label><select id="lang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr-FR">Français</option><option value="zh-CN">中文 (Mandarin / Pinyin)</option></select></div>
         <label class="check" title="Chrome's on-device speech, when your Chrome version has it. Falls back to Chrome's online speech if not."><input type="checkbox" id="onDevice"> On-device speech</label>
       </div>
     </section>
@@ -294,6 +294,7 @@ Then click ✨ Format for prompter."></textarea>
   </div>
 </main>
 
+<script src="pinyin-map.js"></script>
 <script src="follow.js"></script>
 <script src="parse.js"></script>
 <script src="format.js"></script>

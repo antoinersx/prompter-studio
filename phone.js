@@ -25,7 +25,8 @@
     const sectionStarts = m.sections.map(x => m.tokens[x.tok] ? m.tokens[x.tok].normStart : m.norm.length);
     return new F.Follower(m.norm, { sentStarts, sectionStarts });
   }
-  let M = window.ScriptModel.parse(S.script, F), follower = makeFollower(M), curTok = 0, doneUpTo = 0;
+  const normOpts = () => ({ pinyin: /^zh/i.test(S.lang || "") });
+  let M = window.ScriptModel.parse(S.script, F, normOpts()), follower = makeFollower(M), curTok = 0, doneUpTo = 0;
   let tops = [], heights = [], pos = 0, target = 0, playing = false, hold = false, counting = false, lastTs = 0;
   const box = $("script");
 
@@ -171,7 +172,7 @@
       const t = performance.now(), ignoring = t < navIgnoreUntil;
       const tmp = [];
       for (let i = e.resultIndex; i < e.results.length; i++) {
-        const res = e.results[i], words = F.normalizePhrase(res[0].transcript);
+        const res = e.results[i], words = F.normalizePhrase(res[0].transcript, normOpts());
         recSeenWords.set(i, words);
         if (res.isFinal) {
           if (recording) take.transcript.push({ t: +now().toFixed(2), text: res[0].transcript.trim() });
@@ -345,7 +346,7 @@
   function openSheet(id) { document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("open", s.id === id)); }
   function closeSheets() { document.querySelectorAll(".sheet").forEach(s => s.classList.remove("open")); }
   function segOn(id, v) { document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle("on", b.dataset.v === v)); }
-  function reparse() { const keep = curTok; M = window.ScriptModel.parse(S.script, F); follower = makeFollower(M); curTok = clampTok(keep); follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); render(); }
+  function reparse() { const keep = curTok; M = window.ScriptModel.parse(S.script, F, normOpts()); follower = makeFollower(M); curTok = clampTok(keep); follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); render(); }
   const undo = [];
   function charsPerLine() {
     const probe = document.createElement("span"); probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
@@ -374,7 +375,7 @@
     const slider = (id, key, out, fmt) => { $(id).value = S[key]; $(out).textContent = fmt(S[key]); $(id).oninput = e => { S[key] = +e.target.value; $(out).textContent = fmt(S[key]); save(); applyStyle(); }; };
     slider("font", "font", "fsv", v => v + "px"); slider("ph", "ph", "phv", v => v + "%"); slider("rl", "rl", "rlv", v => v + "%"); slider("speed", "speed", "spv", v => String(v));
     $("mirror").checked = S.mirror; $("mirror").onchange = e => { S.mirror = e.target.checked; save(); applyStyle(); };
-    $("lang").value = S.lang; $("lang").onchange = e => { S.lang = e.target.value; save(); if (rec) { stopSpeech(); startSpeech(); } };
+    $("lang").value = S.lang; $("lang").onchange = e => { S.lang = e.target.value; save(); reparse(); if (rec) { stopSpeech(); startSpeech(); } };
     $("bScript").onclick = () => { if (recording) return toast("Stop recording to edit the script."); openSheet("setup"); };
     $("bDone").onclick = () => { closeSheets(); render(); };
     $("bRetake").onclick = retake;
