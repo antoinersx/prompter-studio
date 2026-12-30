@@ -30,7 +30,12 @@
   let tops = [], heights = [], pos = 0, target = 0, playing = false, hold = false, counting = false, lastTs = 0;
   const box = $("script");
 
+  const isLandscape = () => innerWidth > innerHeight;
+  // Which short edge the front lens is on when the phone is sideways.
+  const lensRight = () => (screen.orientation ? screen.orientation.angle === 270 : window.orientation === -90);
   function applyStyle() {
+    document.body.classList.toggle("landscape", isLandscape());
+    document.body.classList.toggle("lens-right", isLandscape() && lensRight());
     document.documentElement.style.setProperty("--ph", S.ph + "%");
     box.style.fontSize = S.font + "px";
     $("readline").style.top = S.rl + "%";
@@ -217,13 +222,15 @@
   }
 
   // ---------- camera ----------
-  let stream = null;
+  let stream = null, openedLandscape = false;
   async function openCamera() {
     if (stream) stream.getTracks().forEach(t => t.stop());
-    const q = S.quality === "720" ? { w: 720, h: 1280 } : { w: 1080, h: 1920 };
+    const short = S.quality === "720" ? 720 : 1080, long = short * 16 / 9, wide = isLandscape();
+    const q = wide ? { w: long, h: short } : { w: short, h: long };
+    openedLandscape = wide;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: S.facing }, width: { ideal: q.w }, height: { ideal: q.h }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30 } },
+        video: { facingMode: { ideal: S.facing }, width: { ideal: q.w }, height: { ideal: q.h }, aspectRatio: { ideal: q.w / q.h }, frameRate: { ideal: 30 } },
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       });
     } catch (err) {
@@ -399,7 +406,17 @@
       else h = false;
       if (h) e.preventDefault();
     });
-    window.addEventListener("resize", () => { measure(); snap(); });
+    let turnT;
+    window.addEventListener("resize", () => {
+      applyStyle();
+      clearTimeout(turnT);
+      turnT = setTimeout(() => {
+        // The on-screen keyboard also resizes the page, so ignore changes while typing.
+        if (!stream || isLandscape() === openedLandscape || document.activeElement === $("text")) return;
+        if (recording || counting) toast("Phone turned while recording. Stop and start again to change the video shape.", true, 6000);
+        else openCamera();
+      }, 400);
+    });
     document.addEventListener("visibilitychange", () => { if (document.hidden && recording) toast("Keep this screen open while recording — leaving the page can stop the camera.", true, 6000); });
   }
 
