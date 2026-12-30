@@ -61,6 +61,7 @@ Not on a Mac? Run `python3 -m http.server 8765` in this folder and open `http://
 
 - **Text over camera:** front camera, script at the top of the screen next to the lens, so your eyes stay close to the camera.
 - **Text only:** for a wireless selfie monitor or a mirror prompter rig. The phone screen shows only the script (mirrored to the monitor); the back camera records behind it.
+- **Sideways (16:9):** turn off the phone's rotation lock and turn the phone before you press record. The text moves next to the lens and the video is saved wide.
 - Tap the text to pause/hold, drag it to scroll back, **Retake** jumps to the start of the sentence. Bluetooth page-turner remotes work (Page Up = retake, Page Down = next sentence, Space = pause).
 - When you stop, **Save video** goes to Photos; **Save video + markers to Files** keeps everything for editing.
 - Add it to your Home Screen (Share → Add to Home Screen) for full-screen use.

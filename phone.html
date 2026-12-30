@@ -64,6 +64,21 @@
   body.recording .rec-only, body:not(.recording) .idle-only { }
   #count { position: absolute; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center; font: 800 30vw -apple-system, sans-serif; color: var(--rec); background: rgba(0,0,0,.45); pointer-events: none; }
 
+  /* sideways: the lens is on a short edge, so the text sits in a column next to it and the buttons go to the other edge */
+  body.landscape:not(.textonly) #prompter { width: 46%; height: 100%; background: linear-gradient(90deg, rgba(0,0,0,.82), rgba(0,0,0,.72) 80%, rgba(0,0,0,0)); padding-left: env(safe-area-inset-left, 0px); }
+  body.landscape.lens-right:not(.textonly) #prompter { left: auto; background: linear-gradient(270deg, rgba(0,0,0,.82), rgba(0,0,0,.72) 80%, rgba(0,0,0,0)); padding-left: 0; padding-right: env(safe-area-inset-right, 0px); }
+  body.landscape:not(.textonly) #flip { position: relative; height: 100%; }
+  body.landscape #controls { left: auto; top: 0; width: 100px; flex-direction: column; padding: 10px 10px calc(10px + var(--safe-b)); margin-right: env(safe-area-inset-right, 0px); background: none; }
+  body.landscape.lens-right #controls { left: 0; right: auto; margin: 0 0 0 env(safe-area-inset-left, 0px); }
+  body.landscape .cbtn { width: 50px; height: 50px; }
+  body.landscape #rec { width: 70px; height: 70px; }
+  body.landscape #rec i { width: 50px; height: 50px; }
+  body.landscape.recording #rec i { width: 26px; height: 26px; }
+  body.landscape #hud { left: 48%; right: calc(110px + env(safe-area-inset-right, 0px)); bottom: calc(10px + var(--safe-b)); }
+  body.landscape.lens-right #hud { left: calc(110px + env(safe-area-inset-left, 0px)); right: 48%; }
+  body.landscape.textonly #prompter { height: 100%; right: 110px; }
+  body.landscape.textonly.lens-right #prompter { left: 110px; right: 0; }
+
   /* sheets */
   .sheet { position: absolute; z-index: 30; left: 0; right: 0; bottom: 0; max-height: 92%; overflow: auto; background: var(--panel); border-top-left-radius: 18px; border-top-right-radius: 18px;
     padding: 16px 16px calc(18px + var(--safe-b)); transform: translateY(105%); transition: transform .25s ease; -webkit-overflow-scrolling: touch; }
