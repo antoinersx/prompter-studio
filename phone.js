@@ -3,7 +3,7 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const F = window.Follow, TEST = new URLSearchParams(location.search).has("test");
-  const VERSION = "1.2.0-phone";
+  const VERSION = "1.2.1-phone";
 
   // ---------- settings ----------
   const DEF = { script: "", scriptId: "", mode: "voice", facing: "user", layout: "top", quality: "1080", font: 32, ph: 42, rl: 22, speed: 60, mirror: false, lang: "en-US" };
@@ -224,32 +224,127 @@
 
   // ---------- camera ----------
   let stream = null, openedLandscape = false;
+  const audioConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  function outputSize() {
+    const short = S.quality === "720" ? 720 : 1080, long = Math.round(short * 16 / 9);
+    return isLandscape() ? { w: long, h: short } : { w: short, h: long };
+  }
+  function trackSettings() {
+    try { return stream && stream.getVideoTracks()[0] ? stream.getVideoTracks()[0].getSettings() : {}; }
+    catch { return {}; }
+  }
   async function openCamera() {
     if (stream) stream.getTracks().forEach(t => t.stop());
-    const short = S.quality === "720" ? 720 : 1080, long = short * 16 / 9, wide = isLandscape();
-    const q = wide ? { w: long, h: short } : { w: short, h: long };
+    stopRecPipe();
+    const short = S.quality === "720" ? 720 : 1080, long = Math.round(short * 16 / 9), wide = isLandscape();
     openedLandscape = wide;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: S.facing }, width: { ideal: q.w }, height: { ideal: q.h }, aspectRatio: { ideal: q.w / q.h }, frameRate: { ideal: 30 } },
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      });
-    } catch (err) {
-      $("startHint").textContent = `Camera/mic blocked (${err.name}). On iPhone: Settings › Safari › Camera and Microphone › Allow, then reload.`;
+    // Asking for 9:16 (and aspectRatio 9/16) makes Chrome/WebKit use resizeMode
+    // "crop-and-scale", which digitally zooms the front camera. Prefer a native
+    // uncropped mode (resizeMode "none"), then 4:3 (Camera.app sensor family),
+    // and only fall back to a UA-cropped 9:16 stream as a last resort.
+    const tries = wide ? [
+      { acceptCrop: false, video: { facingMode: { ideal: S.facing }, width: { ideal: long }, height: { ideal: short }, frameRate: { ideal: 30 }, resizeMode: { ideal: "none" } } },
+      { acceptCrop: true, video: { facingMode: { ideal: S.facing }, width: { ideal: long }, height: { ideal: short }, frameRate: { ideal: 30 } } },
+      { acceptCrop: true, video: { facingMode: { ideal: S.facing } } },
+    ] : [
+      { acceptCrop: false, video: { facingMode: { ideal: S.facing }, width: { ideal: short }, height: { ideal: long }, frameRate: { ideal: 30 }, resizeMode: { ideal: "none" } } },
+      { acceptCrop: false, video: { facingMode: { ideal: S.facing }, aspectRatio: { exact: 3 / 4 }, width: { ideal: short }, frameRate: { ideal: 30 }, resizeMode: { ideal: "none" } } },
+      { acceptCrop: false, video: { facingMode: { ideal: S.facing }, aspectRatio: { exact: 4 / 3 }, width: { ideal: long }, frameRate: { ideal: 30 }, resizeMode: { ideal: "none" } } },
+      { acceptCrop: false, video: { facingMode: { ideal: S.facing }, resizeMode: { exact: "none" }, frameRate: { ideal: 30 } } },
+      { acceptCrop: true, video: { facingMode: { ideal: S.facing }, aspectRatio: { exact: 3 / 4 }, width: { ideal: short }, height: { ideal: Math.round(short * 4 / 3) }, frameRate: { ideal: 30 } } },
+      { acceptCrop: true, video: { facingMode: { ideal: S.facing }, aspectRatio: { exact: 4 / 3 }, width: { ideal: long }, height: { ideal: Math.round(long * 3 / 4) }, frameRate: { ideal: 30 } } },
+      { acceptCrop: true, video: { facingMode: { ideal: S.facing }, width: { ideal: short }, height: { ideal: long }, frameRate: { ideal: 30 } } },
+      { acceptCrop: true, video: { facingMode: { ideal: S.facing } } },
+    ];
+    let lastErr = null, fallback = null;
+    stream = null;
+    for (const { video, acceptCrop } of tries) {
+      try {
+        const next = await navigator.mediaDevices.getUserMedia({ video, audio: audioConstraints });
+        const settings = next.getVideoTracks()[0].getSettings();
+        const mode = settings.resizeMode;
+        const ar = (settings.width || 1) / (settings.height || 1);
+        // A 16:9 track cover-cropped into a tall phone is the zoomed-selfie look.
+        // Keep it only as a fallback if nothing taller / 4:3 works.
+        if (!wide && ar > 1.5) {
+          if (fallback) next.getTracks().forEach(t => t.stop());
+          else fallback = next;
+          continue;
+        }
+        if (!acceptCrop && mode === "crop-and-scale") {
+          next.getTracks().forEach(t => t.stop());
+          continue;
+        }
+        stream = next;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!stream && fallback) stream = fallback;
+    else if (fallback) fallback.getTracks().forEach(t => t.stop());
+    if (!stream) {
+      const name = lastErr && lastErr.name ? lastErr.name : "error";
+      $("startHint").textContent = `Camera/mic blocked (${name}). On iPhone: Settings › Safari › Camera and Microphone › Allow, then reload.`;
       $("start").style.display = "flex"; return false;
     }
+    // iPhone Safari exposes zoom on some versions — pin it to the widest FOV.
+    try {
+      const track = stream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (caps.zoom && typeof caps.zoom.min === "number") {
+        await track.applyConstraints({ advanced: [{ zoom: caps.zoom.min }] });
+      }
+    } catch { /* ignore */ }
     $("preview").srcObject = stream;
     applyStyle();
     return true;
   }
 
   // ---------- recording ----------
+  // Record through a canvas sized to the phone orientation (9:16 or 16:9) so the
+  // file matches the object-fit:cover preview, while the camera track itself can
+  // stay on a native uncropped FOV (no UA digital zoom).
   let recorder = null, recording = false, take = null, chunks = [], bytes = 0, opfs = null, writer = null, wakeLock = null;
+  let recCanvas = null, recCtx = null, recDraw = 0, recCapture = null, recOut = { w: 0, h: 0 };
   const now = () => (take ? (performance.now() - take.t0) / 1000 : 0);
   const MIMES = ["video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4", "video/webm;codecs=h264,opus", "video/webm;codecs=vp9,opus", "video/webm"];
   function mark(type, extra) {
     if (!recording) return;
     take.markers.push(Object.assign({ t: +now().toFixed(2), type, sentence: sentenceText(curTok), wordIndex: curTok }, extra || {}));
+  }
+  function drawRecFrame() {
+    const video = $("preview");
+    if (!recCtx || !video || !video.videoWidth) return;
+    const vw = video.videoWidth, vh = video.videoHeight, cw = recCanvas.width, ch = recCanvas.height;
+    const scale = Math.max(cw / vw, ch / vh);
+    const dw = vw * scale, dh = vh * scale;
+    recCtx.fillStyle = "#000";
+    recCtx.fillRect(0, 0, cw, ch);
+    recCtx.drawImage(video, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+  }
+  function stopRecPipe() {
+    if (recDraw) { cancelAnimationFrame(recDraw); recDraw = 0; }
+    if (recCapture) { try { recCapture.getTracks().forEach(t => t.stop()); } catch { /* ignore */ } recCapture = null; }
+  }
+  function startRecPipe() {
+    stopRecPipe();
+    const size = outputSize();
+    recOut = size;
+    if (!recCanvas) {
+      recCanvas = document.createElement("canvas");
+      recCtx = recCanvas.getContext("2d", { alpha: false });
+    }
+    recCanvas.width = size.w;
+    recCanvas.height = size.h;
+    const tick = () => { drawRecFrame(); recDraw = requestAnimationFrame(tick); };
+    drawRecFrame();
+    recDraw = requestAnimationFrame(tick);
+    if (typeof recCanvas.captureStream !== "function") return stream;
+    recCapture = recCanvas.captureStream(30);
+    const videoTrack = recCapture.getVideoTracks()[0];
+    const audioTracks = stream.getAudioTracks();
+    return new MediaStream([videoTrack, ...audioTracks]);
   }
 
   async function startRec() {
@@ -266,8 +361,9 @@
       const fh = await root.getFileHandle(name + take.ext, { create: true });
       if (fh.createWritable) { writer = await fh.createWritable(); opfs = fh; }
     } catch { writer = null; opfs = null; }
-    try { recorder = new MediaRecorder(stream, { mimeType: mime || undefined, videoBitsPerSecond: vbr, audioBitsPerSecond: 192000 }); }
-    catch (err) { toast(`Recording isn't supported here (${err.name}).`, true); return; }
+    const recStream = startRecPipe();
+    try { recorder = new MediaRecorder(recStream, { mimeType: mime || undefined, videoBitsPerSecond: vbr, audioBitsPerSecond: 192000 }); }
+    catch (err) { stopRecPipe(); toast(`Recording isn't supported here (${err.name}).`, true); return; }
     let chain = Promise.resolve();
     recorder.ondataavailable = e => {
       if (!e.data || !e.data.size) return; bytes += e.data.size;
@@ -290,15 +386,16 @@
     mark("stop"); recording = false; document.body.classList.remove("recording"); playing = false;
     try { recorder.stop(); } catch { /* ignore */ }
     await Promise.race([take.done, new Promise(r => setTimeout(r, 5000))]);
+    stopRecPipe();
     try { wakeLock && (await wakeLock.release()); } catch { /* ignore */ }
     let file;
     if (writer) { try { await writer.close(); file = await opfs.getFile(); } catch { file = null; } }
     if (!file) file = new File(chunks, take.name + take.ext, { type: take.mime || "video/mp4" });
     else file = new File([file], take.name + take.ext, { type: take.mime || "video/mp4" });
     take.file = file; take.duration = now();
-    const s = stream.getVideoTracks()[0].getSettings();
+    const s = trackSettings();
     take.meta = { app: "Prompter Studio (phone)", version: VERSION, take: take.name, started: take.started.toISOString(), durationSec: +((performance.now() - take.t0) / 1000).toFixed(2),
-      files: { cam: { file: file.name, mime: take.mime, bytes: file.size, facing: S.facing, width: s.width, height: s.height, frameRate: s.frameRate } },
+      files: { cam: { file: file.name, mime: take.mime, bytes: file.size, facing: S.facing, width: recOut.w || s.width, height: recOut.h || s.height, frameRate: s.frameRate || 30, trackWidth: s.width, trackHeight: s.height, resizeMode: s.resizeMode || null } },
       prompter: { mode: S.mode, lang: S.lang }, note: "Single camera with its own audio. Markers are seconds from the start of the video file." };
     $("saveInfo").textContent = `${take.name}${take.ext} · ${fmtClock(take.meta.durationSec)} · ${fmtMB(file.size)}`;
     $("markers").innerHTML = take.markers.map(m => `<div>${fmtTC(m.t)} <b>${m.type.toUpperCase()}</b> ${m.sentence ? "“" + m.sentence.slice(0, 60).replace(/</g, "&lt;") + "”" : ""}</div>`).join("");
@@ -520,6 +617,6 @@
   if (!window.isSecureContext) $("startHint").textContent = "Open this page over https (the camera is blocked on plain http).";
 
   if (TEST) window.__pp = { S, get M() { return M; }, get curTok() { return curTok; }, get recording() { return recording; }, get take() { return take; },
-    get libItems() { return libItems; }, refreshLib, loadLibItem,
+    get libItems() { return libItems; }, refreshLib, loadLibItem, trackSettings, outputSize,
     openCamera, startRec, stopRec, retake, setMode, gotoTok, sideFiles, hear: t => { heard.push(...F.normalizePhrase(t)); feed(); }, charsPerLine };
 })();

@@ -1,5 +1,5 @@
 /* Prompter Studio — network-first for script library so new commits show up. */
-const SHELL = "ps-phone-shell-v1";
+const SHELL = "ps-phone-shell-v2";
 const SHELL_URLS = [
   "./phone.html",
   "./phone.js",
