@@ -30,9 +30,26 @@ with sync_playwright() as p:
     pg = ctx.new_page()
     pg.on("pageerror", lambda e: errs.append(str(e)))
     pg.goto("http://127.0.0.1:8766/phone.html?test")
+    pg.wait_for_function("() => window.__pp && Array.isArray(__pp.libItems) && __pp.libItems.length >= 2 && (__pp.S.script || '').trim().length > 40", timeout=8000)
+    titles = pg.evaluate("() => __pp.libItems.map(x => x.title)")
+    check("library lists preloaded scripts", len(titles) >= 2 and any("AI Agents" in t for t in titles) and any("HF Shorts" in t for t in titles), titles)
+    check("library newest-first order", "HF Shorts" in titles[0], titles)
+    # Autoload should have filled the newest script before Start.
+    check("autoload filled script", pg.evaluate("(__pp.S.script || '').trim().length") > 40)
     pg.click("#bStart"); pg.wait_for_timeout(1500)
     check("camera preview live", pg.evaluate("!!document.getElementById('preview').srcObject"))
-    check("setup sheet opens when no script", pg.evaluate("document.getElementById('setup').classList.contains('open')"))
+    # With a library script already loaded, setup stays closed until Script is tapped.
+    check("setup stays closed when script autoloaded", not pg.evaluate("document.getElementById('setup').classList.contains('open')"))
+    pg.click("#bScript"); pg.wait_for_timeout(400)
+    # Load the explainer from the library list, then replace with the fixture script for the rest of the test.
+    pg.evaluate("""async () => {
+      const item = __pp.libItems.find(x => /AI Agents/i.test(x.title || ''));
+      await __pp.loadLibItem(item);
+    }""")
+    pg.wait_for_timeout(500)
+    expl = pg.input_value("#text")
+    check("library loads explainer with blank-line cuts", "An AI agent isn't a chatbot." in expl and "\n\n" in expl, expl[:120])
+    check("prompter scrolls library words", pg.evaluate("document.querySelectorAll('#script .w').length") > 20)
     pg.fill("#text", SCRIPT); pg.wait_for_timeout(600)
     pg.click("#bFormat"); pg.wait_for_timeout(500)
     t = pg.input_value("#text")

@@ -3,12 +3,13 @@
   "use strict";
   const $ = id => document.getElementById(id);
   const F = window.Follow, TEST = new URLSearchParams(location.search).has("test");
-  const VERSION = "1.1.0-phone";
+  const VERSION = "1.2.0-phone";
 
   // ---------- settings ----------
-  const DEF = { script: "", mode: "voice", facing: "user", layout: "top", quality: "1080", font: 32, ph: 42, rl: 22, speed: 60, mirror: false, lang: "en-US" };
+  const DEF = { script: "", scriptId: "", mode: "voice", facing: "user", layout: "top", quality: "1080", font: 32, ph: 42, rl: 22, speed: 60, mirror: false, lang: "en-US" };
   const S = (() => { try { return Object.assign({}, DEF, JSON.parse(localStorage.getItem("ps.phone") || "{}")); } catch { return { ...DEF }; } })();
   let saveT; const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { try { localStorage.setItem("ps.phone", JSON.stringify(S)); } catch { /* private mode */ } }, 250); };
+  const SCRIPT_BASE = new URL("scripts/", location.href).href;
 
   // ---------- helpers ----------
   const pad = n => String(n).padStart(2, "0");
@@ -349,12 +350,90 @@
     $("rectime").textContent = fmtClock(now()) + (recording ? ` · ${fmtMB(bytes)}` : "");
   }
 
+  // ---------- preloaded script library (GitHub Pages /scripts) ----------
+  let libItems = [], libLoading = false;
+  const undo = [];
+  function sortLib(items) {
+    return items.slice().sort((a, b) => {
+      const d = String(b.date || "").localeCompare(String(a.date || ""));
+      if (d) return d;
+      return String(b.id || b.file || "").localeCompare(String(a.id || a.file || ""));
+    });
+  }
+  function renderLib() {
+    const list = $("libList"), empty = $("libEmpty"), err = $("libErr");
+    if (!list) return;
+    list.textContent = "";
+    empty.style.display = libItems.length ? "none" : "block";
+    for (const item of libItems) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "libItem" + (item.id === S.scriptId ? " on" : "");
+      btn.dataset.id = item.id;
+      const date = document.createElement("span"); date.className = "libDate"; date.textContent = item.date || "";
+      const title = document.createElement("span"); title.className = "libTitle"; title.textContent = item.title || item.file || item.id;
+      btn.appendChild(date); btn.appendChild(title);
+      btn.onclick = () => loadLibItem(item);
+      list.appendChild(btn);
+    }
+    if (!err.textContent) err.style.display = "none";
+  }
+  async function fetchLibManifest() {
+    const url = new URL("manifest.json", SCRIPT_BASE);
+    url.searchParams.set("t", String(Date.now()));
+    const r = await fetch(url.href, { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const j = await r.json();
+    const items = Array.isArray(j) ? j : (Array.isArray(j.scripts) ? j.scripts : []);
+    return sortLib(items.filter(x => x && (x.file || x.path)));
+  }
+  async function loadLibItem(item) {
+    if (!item) return;
+    const file = item.file || item.path;
+    const url = new URL(file, SCRIPT_BASE);
+    url.searchParams.set("t", String(Date.now()));
+    try {
+      const r = await fetch(url.href, { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const text = await r.text();
+      if (S.script.trim() && S.script !== text) undo.push(S.script);
+      $("text").value = S.script = text;
+      S.scriptId = item.id || file;
+      save();
+      curTok = 0; follower.setCursor(0); heardReset({ manual: true });
+      reparse(); renderLib();
+      $("bUndo").disabled = !undo.length;
+      toast(`Loaded “${item.title || file}”`);
+    } catch (e) {
+      toast("Could not load script: " + (e && e.message ? e.message : e), true);
+    }
+  }
+  async function refreshLib(opts) {
+    if (libLoading) return;
+    libLoading = true;
+    const err = $("libErr");
+    if (err) { err.style.display = "none"; err.textContent = ""; }
+    try {
+      libItems = await fetchLibManifest();
+      renderLib();
+      if (opts && opts.autoload && !S.script.trim() && libItems.length) await loadLibItem(libItems[0]);
+      else if (opts && opts.toast) toast(libItems.length ? `${libItems.length} script${libItems.length === 1 ? "" : "s"} ready` : "Library is empty");
+    } catch (e) {
+      if (err) {
+        err.textContent = "Could not load the script library. Check your connection, then tap Refresh.";
+        err.style.display = "block";
+      }
+      if (opts && opts.toast) toast("Script library unavailable", true);
+    } finally {
+      libLoading = false;
+    }
+  }
+
   // ---------- sheets / inputs ----------
   function openSheet(id) { document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("open", s.id === id)); }
   function closeSheets() { document.querySelectorAll(".sheet").forEach(s => s.classList.remove("open")); }
   function segOn(id, v) { document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle("on", b.dataset.v === v)); }
   function reparse() { const keep = curTok; M = window.ScriptModel.parse(S.script, F, normOpts()); follower = makeFollower(M); curTok = clampTok(keep); follower.setCursor(M.tokens[curTok] ? M.tokens[curTok].normStart : M.norm.length); render(); }
-  const undo = [];
   function charsPerLine() {
     const probe = document.createElement("span"); probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
     probe.textContent = "The real upside comes from spotting early signals and once you know"; box.appendChild(probe);
@@ -364,7 +443,8 @@
 
   function bind() {
     const ta = $("text"); ta.value = S.script;
-    let rt; ta.addEventListener("input", () => { S.script = ta.value; save(); clearTimeout(rt); rt = setTimeout(reparse, 400); });
+    let rt; ta.addEventListener("input", () => { S.script = ta.value; S.scriptId = ""; save(); clearTimeout(rt); rt = setTimeout(reparse, 400); renderLib(); });
+    $("bLibRefresh").onclick = () => refreshLib({ toast: true });
     $("bFormat").onclick = () => {
       if (!S.script.trim()) return toast("Paste a script first.");
       const res = window.Format.formatScript(S.script, { maxChars: charsPerLine(), spell: true });
@@ -372,9 +452,9 @@
       undo.push(S.script); ta.value = S.script = res.text; save(); reparse(); $("bUndo").disabled = false;
       toast(`Formatted for this screen.${res.stats.longSentences.length ? ` ${res.stats.longSentences.length} long sentence(s) to split.` : ""}`);
     };
-    $("bUndo").onclick = () => { if (!undo.length) return; ta.value = S.script = undo.pop(); save(); reparse(); $("bUndo").disabled = !undo.length; };
+    $("bUndo").onclick = () => { if (!undo.length) return; ta.value = S.script = undo.pop(); S.scriptId = ""; save(); reparse(); $("bUndo").disabled = !undo.length; renderLib(); };
     $("bLoad").onclick = () => $("file").click();
-    $("file").onchange = async e => { const f = e.target.files[0]; if (!f) return; ta.value = S.script = await f.text(); save(); reparse(); };
+    $("file").onchange = async e => { const f = e.target.files[0]; if (!f) return; ta.value = S.script = await f.text(); S.scriptId = ""; save(); reparse(); renderLib(); };
     document.querySelectorAll("#mode button").forEach(b => (b.onclick = () => setMode(b.dataset.v)));
     document.querySelectorAll("#facing button").forEach(b => (b.onclick = async () => { if (recording) return toast("Stop recording first."); S.facing = b.dataset.v; save(); segOn("facing", S.facing); await openCamera(); }));
     document.querySelectorAll("#layout button").forEach(b => (b.onclick = () => { S.layout = b.dataset.v; save(); segOn("layout", S.layout); applyStyle(); }));
@@ -392,7 +472,16 @@
     $("bSaveVideo").onclick = () => share([take.file]);
     $("bSaveAll").onclick = () => share([take.file, ...sideFiles()]);
     $("bClose").onclick = closeSheets;
-    $("bStart").onclick = async () => { if (await openCamera()) { $("start").style.display = "none"; if (S.mode === "voice") startSpeech(); if (!S.script.trim()) openSheet("setup"); } };
+    $("bStart").onclick = async () => {
+      if (await openCamera()) {
+        $("start").style.display = "none";
+        if (S.mode === "voice") startSpeech();
+        if (!S.script.trim()) {
+          openSheet("setup");
+          await refreshLib({ autoload: true });
+        }
+      }
+    };
     let armed = 0;
     document.addEventListener("keydown", e => {
       if (/^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName) && e.target.type !== "range" && e.target.type !== "checkbox") return;
@@ -423,9 +512,14 @@
   // ---------- init ----------
   segOn("mode", S.mode); segOn("facing", S.facing); segOn("layout", S.layout);
   bind(); applyStyle(); render(); requestAnimationFrame(loop); setInterval(updateHud, 250);
+  refreshLib({ autoload: !S.script.trim() });
+  if ("serviceWorker" in navigator && !TEST) {
+    navigator.serviceWorker.register(new URL("sw.js", location.href).href).catch(() => {});
+  }
   if (!navigator.mediaDevices || !window.MediaRecorder) $("startHint").textContent = "This browser can't record video. Use Safari on iPhone (iOS 15+) or Chrome on Android.";
   if (!window.isSecureContext) $("startHint").textContent = "Open this page over https (the camera is blocked on plain http).";
 
   if (TEST) window.__pp = { S, get M() { return M; }, get curTok() { return curTok; }, get recording() { return recording; }, get take() { return take; },
+    get libItems() { return libItems; }, refreshLib, loadLibItem,
     openCamera, startRec, stopRec, retake, setMode, gotoTok, sideFiles, hear: t => { heard.push(...F.normalizePhrase(t)); feed(); }, charsPerLine };
 })();

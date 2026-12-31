@@ -1,0 +1,16 @@
+{
+  "scripts": [
+    {
+      "id": "2026-12-31-hf-shorts-pilot",
+      "title": "HF Shorts pilot, 10 shorts",
+      "date": "2026-12-31",
+      "file": "2026-12-31-hf-shorts-pilot.md"
+    },
+    {
+      "id": "2026-12-31-ai-agents-clearly-explained",
+      "title": "AI Agents, Clearly Explained (A-roll)",
+      "date": "2026-12-31",
+      "file": "2026-12-31-ai-agents-clearly-explained.md"
+    }
+  ]
+}
