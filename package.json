@@ -5,7 +5,7 @@
   "private": true,
   "scripts": {
     "start": "node serve.js 8765",
-    "test": "node tests/follow.test.js && node tests/follow.stress.js && node tests/format.test.js"
+    "test": "node tests/follow.test.js && node tests/follow.stress.js && node tests/format.test.js && node tests/mp4-remux.test.js"
   },
   "license": "MIT"
 }

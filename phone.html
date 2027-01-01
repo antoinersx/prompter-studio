@@ -24,8 +24,15 @@
   html, body { margin: 0; height: 100%; background: #000; color: #fff; overflow: hidden; overscroll-behavior: none;
     font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; touch-action: manipulation; }
   #stage { position: fixed; inset: 0; }
-  #preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+  #preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
   #preview.mirror { transform: scaleX(-1); }
+  #frameGuide { position: absolute; inset: 0; z-index: 2; pointer-events: none; display: none; }
+  #frameGuideBox { position: absolute; border: 1.5px dashed rgba(255,207,90,.42); box-shadow: 0 0 0 9999px rgba(0,0,0,.22); border-radius: 4px; }
+  body.textonly #frameGuide { display: none !important; }
+  #camBadge { color: #bbb; background: rgba(0,0,0,.48); padding: 3px 7px; border-radius: 6px; font-size: 11px; margin-left: 6px; }
+  #updatePill { display: none; position: absolute; z-index: 28; top: calc(10px + var(--safe-t)); right: 12px; border: 1px solid var(--accent); background: rgba(20,22,25,.92); color: var(--accent); border-radius: 999px; padding: 6px 12px; font: 600 12px -apple-system, sans-serif; }
+  #updatePill.show { display: inline-block; }
+  .btn:disabled { opacity: .45; pointer-events: none; }
   /* text-only (selfie monitor / mirror rig): camera shows faintly for framing, hidden while recording */
   body.textonly #preview { opacity: .35; }
   body.textonly.recording #preview { opacity: 0; }
@@ -124,10 +131,12 @@
 <body>
 <div id="stage">
   <video id="preview" playsinline muted autoplay></video>
+  <div id="frameGuide" aria-hidden="true"><div id="frameGuideBox"></div></div>
+  <button id="updatePill" type="button">Update ready · Reload</button>
 
   <div id="prompter"><div id="flip"><div id="script"></div><div id="readline"></div></div></div>
 
-  <div id="hud"><span id="state">MANUAL · PAUSED</span><span><span id="recpill">● <span id="rectime">0:00</span></span> <span id="voice"><span class="dot" id="vdot"></span></span></span></div>
+  <div id="hud"><span><span id="state">MANUAL · PAUSED</span><span id="camBadge"></span></span><span><span id="recpill">● <span id="rectime">0:00</span></span> <span id="voice"><span class="dot" id="vdot"></span></span></span></div>
 
   <div id="controls">
     <button class="cbtn" id="bScript"><b>✎</b>Script</button>
@@ -171,6 +180,8 @@
     <p class="hint">“Text only” is for a wireless selfie monitor or a mirror prompter: the screen shows only the script, the camera keeps recording behind it.</p>
     <label class="l">Quality</label>
     <select id="quality"><option value="1080">1080p · 6 Mbps (about 45 MB per minute)</option><option value="1080hi">1080p · 10 Mbps (about 75 MB per minute)</option><option value="720">720p · 3.5 Mbps (about 26 MB per minute)</option></select>
+    <label class="l" id="camDevLbl" style="display:none">Camera lens</label>
+    <select id="cameraDevice" style="display:none"></select>
     <h2>Text</h2>
     <label class="l">Size <span id="fsv"></span></label><input type="range" id="font" min="22" max="72">
     <label class="l">Prompter height <span id="phv"></span></label><input type="range" id="ph" min="25" max="100">
@@ -180,19 +191,25 @@
     <select id="lang"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option><option value="fr-FR">Français</option><option value="zh-CN">中文 (Mandarin / Pinyin)</option></select>
     <div class="row" style="margin-top:14px"><button class="btn primary grow" id="bDone">Done</button></div>
     <p class="hint">Keyboard and Bluetooth remotes: Space pause/hold · R or Page Up retake · K keep · ↑/↓ or Page Down sentence · Shift+Enter record.</p>
+    <p class="stats" id="setupVer" style="margin-top:8px"></p>
   </div>
 
   <!-- save sheet -->
   <div class="sheet" id="save">
     <div class="grab"></div>
-    <h2>Take saved on this phone</h2>
+    <h2 id="saveTitle">Finalizing take…</h2>
     <p class="stats" id="saveInfo"></p>
-    <div class="row"><button class="btn primary grow" id="bSaveVideo">Save video</button></div>
-    <div class="row"><button class="btn grow" id="bSaveAll">Save video + markers to Files</button></div>
+    <p class="hint" id="saveStatus" style="margin:4px 0 8px"></p>
+    <div class="row"><button class="btn primary grow" id="bSaveVideo">Share / AirDrop video</button></div>
+    <div class="row">
+      <button class="btn grow" id="bDownloadVideo">Download video</button>
+      <button class="btn grow" id="bSaveAll">Share video + markers</button>
+    </div>
+    <div class="row"><button class="btn grow" id="bDownloadSidecars" style="display:none">Download markers &amp; script</button></div>
     <h2>Markers</h2>
     <div id="markers"></div>
     <div class="row" style="margin-top:14px"><button class="btn grow" id="bClose">Close</button></div>
-    <p class="hint">“Save video” opens the share sheet: choose “Save Video” for Photos. For editing with Claude, use “Save … to Files” and keep the files together in one folder.</p>
+    <p class="hint">“Share / AirDrop video” opens the iOS share sheet for AirDrop or “Save Video” to Photos. Use “Download video” if you prefer Files/Downloads directly.</p>
   </div>
 
   <div id="start">
@@ -200,6 +217,7 @@
     <p class="hint">Phone mode: one camera, voice-following teleprompter.</p>
     <button class="btn primary" id="bStart">Start camera</button>
     <p class="hint" id="startHint"></p>
+    <p class="stats" id="startVer"></p>
   </div>
 </div>
 
@@ -207,6 +225,7 @@
 <script src="follow.js"></script>
 <script src="format.js"></script>
 <script src="parse.js"></script>
+<script src="mp4-remux.js"></script>
 <script src="phone.js"></script>
 </body>
 </html>
