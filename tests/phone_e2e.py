@@ -8,7 +8,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else "/tmp/ps-phone"
 os.makedirs(OUT, exist_ok=True)
 h = functools.partial(SimpleHTTPRequestHandler, directory=ROOT); h.log_message = lambda *a, **k: None
-srv = ThreadingHTTPServer(("127.0.0.1", 8766), h); threading.Thread(target=srv.serve_forever, daemon=True).start()
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 64
+srv = _Server(("127.0.0.1", 8766), h); threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 SCRIPT = """# 1. Hook
 Everyone's editing their videos with Claude.
@@ -95,9 +97,29 @@ with sync_playwright() as p:
     pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", vp], capture_output=True, text=True).stdout.split()
     check("video has audio + video", sorted(pr) == ["audio", "video"], pr)
     pwh = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height", "-of", "csv=p=0", vp], capture_output=True, text=True).stdout.strip().split(",")
-    check("portrait recording is tall (9:16 file matches preview)", int(pwh[1]) > int(pwh[0]), pwh)
-    meta = pg.evaluate("() => ({ out: [__pp.take.meta.files.cam.width, __pp.take.meta.files.cam.height], track: [__pp.take.meta.files.cam.trackWidth, __pp.take.meta.files.cam.trackHeight], resizeMode: __pp.take.meta.files.cam.resizeMode })")
-    check("session records canvas output size", meta["out"][1] > meta["out"][0], meta)
+    check("portrait recording is tall (3:4 native FOV)", int(pwh[1]) > int(pwh[0]), pwh)
+    check("recorded file MIME has no ;codecs= parameter", ";codecs=" not in (info["type"] or "") and info["type"] in ("video/mp4", "video/webm"), info["type"])
+    dur_str = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", vp], capture_output=True, text=True).stdout.strip()
+    dur_ok = False
+    try: dur_ok = 1.0 <= float(dur_str) <= 30.0
+    except Exception: dur_ok = False
+    check("recorded file has valid finite ffprobe duration", dur_ok, dur_str)
+    check("preview uses object-fit: contain (no preview crop zoom)", pg.evaluate("getComputedStyle(document.getElementById('preview')).objectFit") == "contain")
+    check("version badge visible", "1.3.0-phone" in pg.inner_text("#setupVer"))
+    meta = pg.evaluate("() => ({ out: [__pp.take.meta.files.cam.width, __pp.take.meta.files.cam.height], mime: __pp.take.meta.files.cam.mime, crop: __pp.take.meta.files.cam.recommendedCrop })")
+    check("session records direct camera output size", meta["out"][1] > meta["out"][0], meta)
+    # Verify Web Share API receives clean container MIME synchronously on tap.
+    shared = pg.evaluate("""() => {
+      let seen = null;
+      navigator.canShare = d => !!(d && d.files && d.files.length === 1 && !d.files[0].type.includes(';'));
+      navigator.share = d => { seen = { name: d.files[0].name, type: d.files[0].type, size: d.files[0].size }; return Promise.resolve(); };
+      document.getElementById('bSaveVideo').click();
+      return seen;
+    }""")
+    check("Web Share invoked synchronously with clean MIME", bool(shared and shared["type"] in ("video/mp4", "video/webm") and shared["size"] > 50000), shared)
+    # Shift+Enter / startRec while save sheet is open must NOT overwrite the unsaved take.
+    pg.evaluate("__pp.startRec()"); pg.wait_for_timeout(200)
+    check("startRec blocked while save sheet has unsaved take", pg.evaluate("__pp.recording === false && document.getElementById('save').classList.contains('open')"))
     pg.screenshot(path=os.path.join(OUT, "phone_save.png"))
     pg.click("#bClose"); pg.wait_for_timeout(300)
     # text-only layout (selfie monitor)
