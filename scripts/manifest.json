@@ -1,6 +1,54 @@
 {
   "scripts": [
     {
+      "id": "2027-01-02-grok-pumpfun-full",
+      "title": "Find Pump.fun memecoins with Grok Bot (full)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-pumpfun-full.md"
+    },
+    {
+      "id": "2027-01-02-grok-pumpfun-outline",
+      "title": "Find Pump.fun memecoins with Grok Bot (live outline)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-pumpfun-outline.md"
+    },
+    {
+      "id": "2027-01-02-grok-50-meme-coins-full",
+      "title": "Grok Bot trades 50 meme coins (full)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-50-meme-coins-full.md"
+    },
+    {
+      "id": "2027-01-02-grok-50-meme-coins-outline",
+      "title": "Grok Bot trades 50 meme coins (live outline)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-50-meme-coins-outline.md"
+    },
+    {
+      "id": "2027-01-02-grok-bot-5-levels-full",
+      "title": "Grok Bot in 5 levels (business channel) (full)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-bot-5-levels-full.md"
+    },
+    {
+      "id": "2027-01-02-grok-bot-5-levels-outline",
+      "title": "Grok Bot in 5 levels (business channel) (live outline)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-bot-5-levels-outline.md"
+    },
+    {
+      "id": "2027-01-02-grok-bot-vs-me-full",
+      "title": "Grok Bot vs me, 7 days (full)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-bot-vs-me-full.md"
+    },
+    {
+      "id": "2027-01-02-grok-bot-vs-me-outline",
+      "title": "Grok Bot vs me, 7 days (live outline)",
+      "date": "2027-01-02",
+      "file": "2027-01-02-grok-bot-vs-me-outline.md"
+    },
+    {
       "id": "2026-12-31-hf-shorts-pilot",
       "title": "HF Shorts pilot, 10 shorts",
       "date": "2026-12-31",
