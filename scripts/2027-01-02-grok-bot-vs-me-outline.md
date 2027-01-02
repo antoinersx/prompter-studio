@@ -12,7 +12,9 @@ It doesn't sleep. It doesn't eat. It doesn't get scared. I do all three.
 • two hundred maximum per coin, at least one trade a day
 • under five hundred dollars, you're dead
 • day seven, everything is sold
-• the bot's first buy, my first buy, how long each one took
+• the bot's first buy, how long it took
+• before I buy: two hundred dollars of this coin, what do I get back? Under one eighty, nobody buys
+• my first buy
 • I only see its balance, you see everything. One exception on day four
 • evening: two balances, react
 

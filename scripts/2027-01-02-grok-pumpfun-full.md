@@ -125,6 +125,15 @@ Who holds it?
 Did it already go up more than fifty percent?
 And is my wallet still in?
 One bad answer, it's out.
+[VO SR-14 one coin that fails, name hidden]
+Look at this one. Today, it did [READ THE VOLUME] dollars of volume.
+Looks alive, no?
+The part that looks real: [READ THE PERCENT] percent.
+[SMALL ON SCREEN: an estimate from the trades, it doesn't say who or why]
+Now I try to sell one thousand dollars of it.
+[PAUSE]
+I get back [READ THE AMOUNT]
+It's out.
 [CAM]
 The bot's job is not to find more coins. It's to say *no* faster than me.
 
@@ -198,6 +207,8 @@ And what happens if the bot buys alone? Fifty coins. That's this video.
 [SR-13. WHERE: Grok Bot chat, then the chart of one coin. DO: Run the list from SR-09 on ten coins it has never seen, 5 that doubled and 5 that did not. Then open one it found. SHOW: Real hits and misses, and the flat part where the wallet bought. If it finds nothing, we change the script, not the result. TIME: 2 to 4 min raw. LINE: "Ten other coins"]
 
 [SR-10. WHERE: Grok Bot chat. DO: The four questions on one real coin. SHOW: Sell quote, top holders, move so far, wallet still in or out. TIME: 30 s. LINE: "the coin has to pass four questions"]
+
+[SR-14. WHERE: Grok Bot chat. DO: Paste prompt 5b on one small Pump.fun coin. Choose it just before: low real share, and a $1,000 sale that loses a lot. SHOW: Volume of 24 hours, real share in percent, then what $1,000 gives back. Fresh numbers, date and hour on screen. Coin name and address hidden. TIME: 25 s. LINE: "Now I try to sell one thousand dollars"]
 
 [SR-11. WHERE: Grok Bot, chat then the Details tab. DO: Save the skill, make the routine, show When to run and the usage page. SHOW: "Every hour" and "Never buy anything". TIME: 25 s. LINE: "Save this as a skill called Coin Finder"]
 
