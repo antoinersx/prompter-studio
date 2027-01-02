@@ -57,8 +57,9 @@ We build it together, in five steps. Then we run it live.
 • test the list on ten other coins, winners and losers, show hits and misses. More misses: it's a filter, not a magic signal
 • show one it found, circle the flat part
 • four questions: sell, holders, up over fifty percent, still in
+• one coin that looks alive: its volume, the part that looks real, then sell one thousand dollars, I get back... read it. It's out
 
-[SHOW: prompt 4 live, then the four questions on one coin]
+[SHOW: prompt 4 live, then the four questions on one coin, then the coin that fails]
 
 # 5. Let it work
 • save as a skill, routine every hour

@@ -27,6 +27,10 @@ Its first buy comes after [READ THE TIME]
 [READ THE COIN AND ITS REASON]
 [CAM]
 It can trade a hundred times this week. I get maybe ten. So mine have to be good.
+[VO SR-14 the exit test, before your first buy]
+Before I buy, one test. Two hundred dollars of this coin. If I sell it now, I get back...
+[READ THE AMOUNT]
+Under one hundred and eighty, nobody buys. Same rule for the bot.
 [VO SR-13 your first trade]
 [READ YOUR FIRST TRADE, WHY, AND THE TIME]
 [CAM, evening, live]
@@ -142,6 +146,8 @@ A tie. So we both pay. I open the envelope, I make its video. And I delete the b
 [SR-02. WHERE: Two wallets side by side. DO: Both balances at the start, the hour visible. SHOW: $1,000 and $1,000. Addresses hidden. TIME: 8 s. LINE: "One thousand, one thousand"]
 
 [SR-03. WHERE: Grok Bot log and the coin chart. DO: The bot's first buy, recorded after day 7. SHOW: Time after the start, coin, reason. TIME: 15 s. LINE: "Its first buy comes after"]
+
+[SR-14. WHERE: StalkChain in a separate chat, NOT the bot's chat, live with your voice. DO: Ask for a quote to sell $200 of the coin you want to buy. SHOW: What $200 gives back. Fresh number. If it's under $180, show it, skip the coin and test another one. Address hidden. TIME: 15 s. LINE: "Before I buy, one test"]
 
 [SR-13. WHERE: Your trading screen, live with your voice. DO: Your first buy. SHOW: Coin, amount, time. Addresses, emails, bookmarks and other coins hidden. TIME: 15 s. LINE: "I get maybe ten. So mine have to be good"]
 
